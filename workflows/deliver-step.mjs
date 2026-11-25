@@ -73,6 +73,13 @@
 // - Every step that runs records its start, its end and its payload's key in
 //   .omni/runs/<runId>/timings.jsonl, and lane-prepare its rebase; finish
 //   reports them.
+// - A run can build the tasks of other tracks that the start track's tasks
+//   wait on, each track a unit with its part's repository (see start). A
+//   payload with track runs the step on that unit's board: its git, its
+//   worktrees and lane in that repository, omni in that track. Without track,
+//   or with the start track, a step runs as in a run of one track. Every run
+//   file stays in the run root, the start track's folder, whatever the
+//   track. Each call keeps the lock of every repository of the run alive.
 //
 // The steps, each with its payload and the fields its body has besides ok and
 // received, in the order STEPS gives them after start:
@@ -89,11 +96,25 @@
 //   else start refuses. A setup run, one with a setupTask, does nothing with
 //   git: branch, tip and lane are null and the checks empty, and the root may
 //   be a folder with no repository. A folder without one and no setup task is
-//   refused, with the reason
+//   refused, with the reason. A track whose open tasks wait, also through a
+//   chain, on open tasks of other tracks gets those tracks as units: each
+//   track's part (omni track list, omni part list) and that part's folder
+//   (omni part where), whose git checkout is the unit's repository. A part
+//   with no folder linked here, or one outside a git checkout, stops the
+//   start with the omni link command to run. Each repository other than the
+//   root's gets what the root's does: its lock under the run's id, .omni/
+//   excluded, its stories folder, deliver/<slug of the start track>, its
+//   lane and its checks; and a tip worktree, <stories dir>/_tip, detached at
+//   that branch's tip. The body then has units ([{track, part, root, laneDir,
+//   branch, checks, tip, tipDir}]), and run.json slug and units ({[track]:
+//   {part, root, partDir, needs, checks, tip}}, needs the keys of the tasks
+//   the run builds there); a run of one track has neither
 // - list {}: waiting (the implemented and reviewed stories not blocked,
 //   each with key and status), pickable (those with a worktree from an
 //   earlier attempt first, then in the board's order: priority, then how
-//   many stories each one unblocks, then number)
+//   many stories each one unblocks, then number). With units, both cover
+//   the tasks the run builds on their tracks too, the foreign ones first in
+//   each, and trackOf gives the track of each foreign key
 // - context {key}: key, status, blocked, attempt, clarified (whether the
 //   clarity cache has a hash of the story; a story version the old runner
 //   kept there is not a check of this workflow's), criteria (how many),
@@ -146,6 +167,9 @@
 //   goes to the backlog, not blocked, its findings open, and its worktree
 //   and branch are removed (removed: true when both are gone, also when it
 //   never had them); no thread
+// - unblock-pass {}, retry-pass {} and clarity-pending {} cover the tasks the
+//   run builds on its units' tracks too, and give trackOf for the foreign
+//   keys among theirs
 // - unblock-pass {}: unblocked, log (at most 20 lines, then a count). A
 //   blocked task whose tree questions are all answered and whose linked
 //   threads all have a conclusion gets each answer as a decision, its open
@@ -165,7 +189,10 @@
 // - checks-set {checks: {name: command}}: checks, all six
 // - job-start {name, key?, cmd, cwd, limitMinutes?, waitSeconds?}: id, log.
 //   The command runs with OMNI_RUN set to the run, and OMNI_STORY to the key
-//   when given. With waitSeconds it then waits for the job as job-wait does,
+//   when given; in a run with units in repositories of their own, also with
+//   OMNI_PART_<PART>_ROOT, that repository's tip worktree, and
+//   OMNI_PART_<PART>_DIR, the part's folder in it, for each such unit's part
+//   (<PART> upper cased, every character but A-Z and 0-9 as _). With waitSeconds it then waits for the job as job-wait does,
 //   and its body has done too, and once done result
 // - job-wait {id, maxSeconds}: id, done, and once done result
 // - job-kill {id}, or {start}, the opId of a job-start whose answer never
@@ -193,7 +220,9 @@
 //   the branch back at the base and detaches the lane. With keep, the story's
 //   worktree and branch stay, for its test author (removed false). With
 //   tests, what lands is that author's commits, on a story that is done:
-//   their files join the story's, and nothing else of the story is written
+//   their files join the story's, and nothing else of the story is written.
+//   In a repository other than the run root's, the tip worktree moves to the
+//   landed commit, and run.json's landing names the track and the repository
 // - tests-prepare {key}: key, path, branch, tip; the worktree of a story that
 //   has landed, on story/<key>, clean, at the tip of deliver/<slug>
 // - tests-drop {key}: key, removed; that worktree and its branch gone, with
@@ -207,7 +236,11 @@
 //   one, with the report as its text, whose second line names it or says why
 //   there is none; it merges nothing. The tasks that wait, failed or were
 //   not started, and the questions and threads they wait on, come from the
-//   board
+//   board. With units in repositories of their own, it does the same in
+//   each of them, every pull request titled with the start track; the
+//   report's second line lists every repository's pull request or why it has
+//   none, the body has prs ([{root, pr, pushed, why}]), and every
+//   repository's lock is given up
 // Outputs stay small, since a courier repeats every byte: whatever a story
 // holds, no output the script reads passes about 2,000 characters. No output
 // carries story content (text, criteria, decisions, findings), doc text or a
@@ -413,13 +446,14 @@ const runPathOf = (root, runId) => path.join(runDirOf(root, runId), 'run.json')
 // .omni/restarted-<slug> holds the old tip of a deliver/<slug> whose pull
 // request was merged and that a run started again at HEAD. finish's push takes
 // it as its lease, in whichever run pushes next, and removes it once a push of
-// the branch went through: until then the remote still has that tip.
-const restartedPathOf = (root, track) => path.join(root, '.omni', `restarted-${slugOf(track)}`)
+// the branch went through: until then the remote still has that tip. Each
+// repository of a run has its own, under the slug of the run's start track.
+const restartedPathOf = (root, slug) => path.join(root, '.omni', `restarted-${slug}`)
 // .omni/replaced-<slug> lists every tip of deliver/<slug> that a restart
 // replaced, one per line, and is never emptied: a story branch cut before a
 // restart still holds commits that the merged pull request brought into the
 // new tip as other commits, in any later run.
-const replacedPathOf = (root, track) => path.join(root, '.omni', `replaced-${slugOf(track)}`)
+const replacedPathOf = (root, slug) => path.join(root, '.omni', `replaced-${slug}`)
 const updateRun = (root, runId, change) => withLock(runPathOf(root, runId), () => {
   const info = change(readJson(runPathOf(root, runId)) || {})
   writeJson(runPathOf(root, runId), info)
@@ -664,7 +698,7 @@ const supervise = async (jobFile) => {
     const now = readJson(jobFile)
     if (!now || now.started || fs.existsSync(files.result)) return false
     const out = fs.openSync(files.log, 'a')
-    const env = { ...process.env, OMNI_RUN: now.run }
+    const env = { ...process.env, ...(now.env || {}), OMNI_RUN: now.run }
     if (now.key) env.OMNI_STORY = now.key
     else delete env.OMNI_STORY
     try {
@@ -715,10 +749,18 @@ const slugOf = (track) => track.toLowerCase().replace(/[^a-z0-9]/g, '-')
 // omni refuses a command without an agent identity: the helper acts as the
 // run's deliver agent.
 const identityOf = (runId) => ({ ...process.env, OMNI_RUN: runId, OMNI_ROLE: 'deliver' })
-const boardOf = (root, runId, track) => {
+// The story worktrees, the lane and the tip worktree of a repository live beside it.
+const storiesDirOf = (root) => path.join(root, '..', `${path.basename(root)}-stories`)
+// The board of one track in one repository. root is the repository the
+// track's part lives in: git, the worktrees, the lane and omni's folder.
+// runRoot is the run's root, the start track's folder, which holds every run
+// file: the run's folder, its posts, the stories' link locks, clarity.json.
+// slug is the start track's, so that one run has one branch name in every
+// repository. A board of the start track has both by default.
+const boardOf = (root, runId, track, { runRoot = root, slug = slugOf(track) } = {}) => {
   const git = (argv, opts) => run('git', ['-C', root, ...argv], opts)
-  const storiesDir = path.join(root, '..', `${path.basename(root)}-stories`)
-  const branch = `deliver/${slugOf(track)}`
+  const storiesDir = storiesDirOf(root)
+  const branch = `deliver/${slug}`
   const identity = identityOf(runId)
   // Every omni call acts as this run's agent, in the track.
   const omni = (argv, opts = {}) => run('omni', [...argv, '--track', track], { cwd: root, ...opts, env: identity })
@@ -733,7 +775,7 @@ const boardOf = (root, runId, track) => {
   // the synchronous spawn once left `omni post` waiting on its stdin for over
   // an hour, and the run with it.
   const post = (id, summary, body) => {
-    const file = path.join(runDirOf(root, runId), `post-${id}-${process.pid}.md`)
+    const file = path.join(runDirOf(runRoot, runId), `post-${id}-${process.pid}.md`)
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(file, body)
     try {
@@ -750,7 +792,7 @@ const boardOf = (root, runId, track) => {
   // link write is two calls, a minute each at most, so the lock is held for
   // minutes where the others are held for milliseconds.
   const linkAndBlock = (key, threadIds) => {
-    withLock(path.join(root, '.omni', 'stories', key), () => {
+    withLock(path.join(runRoot, '.omni', 'stories', key), () => {
       const fresh = readStory(key)
       const links = [...(fresh.links || []).map((l) => (l.thread_id ? `thread:${l.thread_id}:${l.label}` : `${l.doc_id}:${l.node_id}:${l.label}`)), ...threadIds.map((id) => `thread:${id}:question`)]
       omni(['story', 'edit', key, ...links.flatMap((l) => ['--link', l])])
@@ -763,7 +805,116 @@ const boardOf = (root, runId, track) => {
     if (!docs.has(id)) docs.set(id, tryRun('omni', ['doc', 'read', id], { cwd: root, env: identity }) ?? `(the doc ${id} could not be read)`)
     return docs.get(id)
   }
-  return { root, runId, track, identity, git, storiesDir, lane: path.join(storiesDir, '_lane'), branch, omni, listStories, readStory, write, post, linkAndBlock, docText, worktreeOf: (key) => path.join(storiesDir, key) }
+  // foreign: a repository other than the run root's, which has a tip worktree.
+  const foreign = real(root) !== real(runRoot)
+  return { root, runRoot, slug, foreign, runId, track, identity, git, storiesDir, lane: path.join(storiesDir, '_lane'), tipDir: path.join(storiesDir, '_tip'), branch, omni, listStories, readStory, write, post, linkAndBlock, docText, worktreeOf: (key) => path.join(storiesDir, key) }
+}
+
+// ---- the units of a run: the tracks it builds, each in its part's repository
+// A run starts on one track, but a task of it can wait on a task of another
+// track, of another part: a slice cut into one task per part. The run builds
+// those too, each in its part's repository. A unit is a track the run builds
+// besides the start track: its part, the repository the part lives in (root),
+// the part's folder in it (partDir), and the keys of its tasks the run
+// builds (needs), those the start track's tasks wait on, also through a
+// chain. run.json keeps them under units, by track; a run without them is a
+// run of one track, as every run was before.
+const openStatus = (status) => status !== 'done' && status !== 'cancelled'
+const foreignUnits = (info) => Object.entries((info && info.units) || {}).filter(([track]) => track !== info.track).map(([track, unit]) => ({ ...unit, track }))
+// The board of a unit, from any board of the run.
+const unitBoard = (b, unit) => boardOf(unit.root, b.runId, unit.track, { runRoot: b.runRoot, slug: b.slug })
+const foreignBoards = (b, info) => foreignUnits(info).map((unit) => ({ unit, board: unitBoard(b, unit) }))
+const needed = (unit) => (s) => (unit.needs || []).includes(s.key)
+// The repositories of the run other than the run root's, each once, with
+// the board of its first unit and the tip of its deliver/<slug> at the start.
+const foreignRepos = (b, info) => {
+  const repos = []
+  for (const unit of foreignUnits(info)) {
+    if (real(unit.root) === real(b.runRoot) || repos.some((r) => real(r.root) === real(unit.root))) continue
+    repos.push({ root: unit.root, tip: unit.tip, board: unitBoard(b, unit) })
+  }
+  return repos
+}
+// The start track's tasks, then those of each foreign unit that it builds,
+// each with the board of its track, and the track for a foreign one.
+const unitStories = (b, info) => [
+  ...b.listStories().map((story) => ({ board: b, story, track: null })),
+  ...foreignBoards(b, info).flatMap(({ unit, board }) => board.listStories().filter(needed(unit)).map((story) => ({ board, story, track: unit.track }))),
+]
+// The tracks of the foreign keys among keys, for the script, which sends
+// every step of such a task with its track.
+const trackOfKeys = (entries, keys) => Object.fromEntries(entries.filter((e) => e.track && keys.includes(e.story.key)).map((e) => [e.story.key, e.track]))
+// A body's trackOf, only when it names a foreign key: a run of one track
+// answers as it always did.
+const withTracks = (entries, keys) => {
+  const trackOf = trackOfKeys(entries, keys)
+  return Object.keys(trackOf).length ? { trackOf } : {}
+}
+// The variables a check gets for each foreign unit in a repository of its
+// own: OMNI_PART_<PART>_ROOT, the tip worktree of that repository, and
+// OMNI_PART_<PART>_DIR, the part's folder in it, <PART> the part's name upper
+// cased, with every other character than A-Z and 0-9 as _. So a check of the
+// start repository, such as its stack_up, runs the other parts' landed code.
+const partEnv = (runRoot, info) => {
+  const env = {}
+  for (const unit of foreignUnits(info)) {
+    if (!unit.part || real(unit.root) === real(runRoot)) continue
+    const name = String(unit.part).toUpperCase().replace(/[^A-Z0-9]/g, '_')
+    const tip = path.join(storiesDirOf(unit.root), '_tip')
+    env[`OMNI_PART_${name}_ROOT`] = tip
+    env[`OMNI_PART_${name}_DIR`] = path.join(tip, unit.partDir || '')
+  }
+  return env
+}
+// The foreign units of a start track: a breadth-first walk over the blockers
+// of its open tasks, across tracks, following only those not done or
+// cancelled; then each unit's part (omni track list, omni part list) and its
+// folder (omni part where), whose git checkout is the unit's root. A part
+// with no folder linked here, or one outside a git checkout, stops the start
+// (refused set on the error). None, and no omni call besides the list the
+// start has, for a track whose tasks wait on no other track.
+const unitsOf = (b, stories) => {
+  const lists = new Map([[b.track, stories]])
+  const needs = new Map()
+  const queue = stories.filter((s) => openStatus(s.status))
+  while (queue.length) {
+    const s = queue.shift()
+    for (const k of s.blockers || []) {
+      if (!k || k.blocker_dropped || !openStatus(k.status) || !k.track_name || k.track_name === b.track) continue
+      const keys = needs.get(k.track_name) || []
+      if (keys.includes(k.key)) continue
+      needs.set(k.track_name, [...keys, k.key])
+      if (!lists.has(k.track_name)) lists.set(k.track_name, boardOf(b.root, b.runId, k.track_name).listStories())
+      const found = lists.get(k.track_name).find((x) => x.key === k.key)
+      if (found) queue.push(found)
+    }
+  }
+  if (needs.size === 0) return []
+  const refused = (message) => Object.assign(new Error(message), { refused: true })
+  const omniJson = (argv) => JSON.parse(run('omni', [...argv, '--json'], { cwd: b.root, env: b.identity }))
+  const tracksOf = omniJson(['track', 'list'])
+  const tracks = Array.isArray(tracksOf) ? tracksOf : tracksOf.tracks || []
+  const parts = omniJson(['part', 'list']).parts || []
+  const partOf = (track) => {
+    const t = tracks.find((x) => x && x.name === track)
+    const part = t && parts.find((x) => x && x.id === t.part_id)
+    return part ? part.name : null
+  }
+  const link = (part) => `omni link <project> --part ${part}=<path>`
+  return [...needs].map(([track, keys]) => {
+    const part = partOf(track)
+    if (!part) throw refused(`the track ${track}, whose ${keys.join(', ')} the track ${b.track} waits on, has no part, so the run cannot tell which repository builds it: give the track its part, then start again`)
+    let where
+    try {
+      where = omniJson(['part', 'where', part])
+    } catch (e) {
+      if (e && e.timedOut) throw e
+      throw refused(`the part ${part} of the track ${track}, whose ${keys.join(', ')} the track ${b.track} waits on, has no folder linked here (${cut(failure(e).split('\n')[0], 200)}): run ${link(part)} in the folder that holds it, then start again`)
+    }
+    const top = (tryRun('git', ['-C', String(where.path), 'rev-parse', '--show-toplevel']) || '').trim()
+    if (!top || !hasRepo(top)) throw refused(`${where.path}, the folder of the part ${part} of the track ${track}, is not in a git checkout with a commit: run ${link(part)} with the part's folder in its checkout, then start again`)
+    return { track, part, root: real(top), partDir: path.relative(real(top), real(String(where.path))), needs: keys }
+  })
 }
 
 const statusOf = (s) => ({ key: s.key, status: s.status, blocked: !!s.blocked, holder: s.holder ? s.holder.run : null })
@@ -847,18 +998,25 @@ const awayFrom = (b, wt, key) => {
 const REBASE_MS = 5 * 60000
 const rebaseMs = () => delay(Number(process.env.OMNI_DELIVER_REBASE_MS) || REBASE_MS)
 const tipOf = (b) => b.git(['rev-parse', `refs/heads/${b.branch}`]).trim()
-// The lane worktree, clean and detached at rev; made when it is missing.
-const laneAt = (b, rev) => {
-  if (!fs.existsSync(b.lane)) {
+// A worktree of the repository, clean and detached at rev; made when it is
+// missing: the lane worktree, or the tip worktree.
+const detachedAt = (b, dir, rev, what) => {
+  if (!fs.existsSync(dir)) {
     tryRun('git', ['-C', b.root, 'worktree', 'prune'])
     fs.mkdirSync(b.storiesDir, { recursive: true })
-    b.git(['worktree', 'add', '-q', '--detach', b.lane, rev])
+    b.git(['worktree', 'add', '-q', '--detach', dir, rev])
     return
   }
-  if (!isWorktree(b.root, b.lane)) throw new Error(`${b.lane} is not a worktree of ${b.root}, so it cannot be the lane worktree; move it away`)
-  cleanTree(b, b.lane)
-  b.git(['-C', b.lane, 'checkout', '-q', '--detach', rev])
+  if (!isWorktree(b.root, dir)) throw new Error(`${dir} is not a worktree of ${b.root}, so it cannot be the ${what} worktree; move it away`)
+  cleanTree(b, dir)
+  b.git(['-C', dir, 'checkout', '-q', '--detach', rev])
 }
+const laneAt = (b, rev) => detachedAt(b, b.lane, rev, 'lane')
+// A repository other than the run root's has a tip worktree, <stories
+// dir>/_tip, detached at the tip of its deliver/<slug>: made at the start and
+// moved by every landing there. The checks of the run reach the landed code
+// of that repository's parts there (partEnv), while its lane holds a story.
+const tipAt = (b, rev) => detachedAt(b, b.tipDir, rev, 'tip')
 const laneToTip = (b) => {
   const tip = tipOf(b)
   laneAt(b, tip)
@@ -1133,31 +1291,39 @@ const waitsOf = (b, story) => {
 // not compared) and what the helper does (the commits landed, the tasks that
 // wait or failed, the human checks left, the timings), from the board. Each
 // task is in one of Built, Waiting on a question, Failed, Waiting for
-// another task and Not started at most, the first that holds.
+// another task and Not started at most, the first that holds. A run with
+// foreign units lists their tasks it builds as well, each named with its
+// track, and names the repository of each landing.
 const reportText = (b, info, report) => {
   const list = (v) => (Array.isArray(v) ? v.filter((x) => x !== null && x !== undefined) : [])
   const lines = (items) => (items.length ? items.map((i) => `- ${i}`).join('\n') : '- none')
   // A board that cannot be read leaves the lists that come from it unknown,
   // which the report says, rather than none.
-  let stories = []
+  let entries = []
   let unread = null
-  try { stories = b.listStories() } catch (e) { unread = `- unknown: the board could not be read (${failure(e)})` }
+  try { entries = unitStories(b, info) } catch (e) { unread = `- unknown: the board could not be read (${failure(e)})` }
+  const stories = entries.map((e) => e.story)
+  const boardOfKey = new Map(entries.map((e) => [e.story.key, e.board]))
+  const trackOf = new Map(entries.filter((e) => e.track).map((e) => [e.story.key, e.track]))
   const titles = new Map(stories.map((s) => [s.key, s.title]))
-  const named = (key) => (titles.get(key) ? `${key} ${titles.get(key)}` : String(key))
+  const named = (key) => `${titles.get(key) ? `${key} ${titles.get(key)}` : String(key)}${trackOf.has(key) ? ` (track ${trackOf.get(key)})` : ''}`
   const landed = list(info.landed)
   // The setup task's entry has no base: its commits are those up to its head.
-  const commitsOf = (l) => (tryRun('git', ['-C', b.root, 'log', '--reverse', '--format=%h %s', l.base ? `${l.base}..${l.final}` : l.final]) || '').split('\n').filter(Boolean)
+  // A foreign unit's landing names its repository.
+  const commitsOf = (l) => (tryRun('git', ['-C', l.root || b.root, 'log', '--reverse', '--format=%h %s', l.base ? `${l.base}..${l.final}` : l.final]) || '').split('\n').filter(Boolean)
+  const repos = foreignRepos(b, info).length > 0
+  const inRepo = (l) => (repos ? `in ${path.basename(l.root || b.root)}: ` : '')
   const council = report.council && typeof report.council === 'object' ? report.council : {}
   const count = (n) => (Number.isInteger(n) && n > 0 ? n : 0)
   const settled = count(council.settled)
   const checks = stories.flatMap((s) => (s.criteria || []).filter((c) => c && c.pending).map((c) => `${s.key}: ${criterionOf(c).text}`))
-  const jobs = jobsOf(b.root, b.runId).map((job) => ({ ...job, result: readJson(job.files.result) }))
+  const jobs = jobsOf(b.runRoot, b.runId).map((job) => ({ ...job, result: readJson(job.files.result) }))
   const began = Date.parse(info.started)
   const open = (s) => s.status !== 'done' && s.status !== 'cancelled'
   const listed = new Set(landed.map((l) => l.key))
   const take = (s) => !listed.has(s.key) && listed.add(s.key)
   const asking = stories.filter((s) => s.blocked && open(s) && take(s))
-  const waiting = asking.flatMap((s) => waitsOf(b, s).map((w) => `${named(s.key)}: ${w}`))
+  const waiting = asking.flatMap((s) => waitsOf(boardOfKey.get(s.key) || b, s).map((w) => `${named(s.key)}: ${w}`))
   const parked = stories.filter((s) => s.status === 'backlog' && !s.blocked && !listed.has(s.key) && (s.findings || []).some((f) => !f.resolved && Number((String(f.text).match(ATTEMPT) || [])[1]) === 3) && take(s))
   const failedLines = parked.map((s) => {
     const { findings } = findingsOf(s)
@@ -1201,7 +1367,7 @@ const reportText = (b, info, report) => {
   return `${[
     `# ${b.track}: build report of ${b.runId}`,
     ...list(report.notes).map(String),
-    `## Built\n${lines(landed.map((l) => `${named(l.key)}${l.tests ? ', its tests' : ''}: ${commitsOf(l).join('; ') || 'no commits'}`))}`,
+    `## Built\n${lines(landed.map((l) => `${named(l.key)}${l.tests ? ', its tests' : ''}: ${inRepo(l)}${commitsOf(l).join('; ') || 'no commits'}`))}`,
     `## Waiting on a question\n${unread || `${lines(waiting)}${waiting.length ? '\n\nAnswer on the track\'s Behaviour screen; the next build takes these tasks up.' : ''}`}`,
     `## Failed\n${unread ? [unread, ...failedLines.map((l) => `- ${l}`)].join('\n') : lines(failedLines)}`,
     `## Waiting for another task\n${unread || lines(heldLines)}`,
@@ -1210,7 +1376,7 @@ const reportText = (b, info, report) => {
     `## Pending human checks\n${unread || lines(checks)}`,
     `## Council\n- ${settled} question${settled === 1 ? '' : 's'} settled by the council, ${count(council.majority)} of them by a majority of 2, ${count(council.asked)} sent to the human`,
     `## Journeys\n${lines(list(report.journeys).map(String))}`,
-    `## Timings\n${Number.isFinite(began) ? `The run took ${took(Date.now() - began)}.\n\n` : ''}${timingTable(timingsOf(b.root, b.runId), jobs)}`,
+    `## Timings\n${Number.isFinite(began) ? `The run took ${took(Date.now() - began)}.\n\n` : ''}${timingTable(timingsOf(b.runRoot, b.runId), jobs)}`,
   ].join('\n\n')}\n`
 }
 
@@ -1219,6 +1385,7 @@ const reportText = (b, info, report) => {
 // the base branch, the one checked out in the root, and one pull request from
 // it into the base, with the report as its text. It merges nothing.
 const PUSH_MS = 5 * 60000
+const NO_BRANCH = 'the track has no branch yet'
 const PR_MAX = 60000
 // The first non-empty line a failed command printed on standard error, else
 // the first line of the error's message.
@@ -1255,9 +1422,11 @@ const ghRepo = (url) => {
 const ghRepoOf = (root, remote) => ghRepo((tryRun('git', ['-C', root, 'remote', 'get-url', remote]) || '').trim())
 // Why there is no pull request to push for, the first reason that holds, or
 // the remote and base, with the open pull request when there is one. Only gh
-// pr list reaches the network: the other reasons come from local refs.
-const prPlan = (b, info) => {
-  if (!info.tip) return { why: 'the track has no branch yet' }
+// pr list reaches the network: the other reasons come from local refs. tip
+// is the tip of deliver/<slug> at the run's start in that repository, null
+// when the run never made the branch.
+const prPlan = (b, tip) => {
+  if (!tip) return { why: NO_BRANCH }
   const base = baseOf(b.root)
   if (!base) return { why: 'the checkout has no branch checked out' }
   const remote = (tryRun('git', ['-C', b.root, 'config', `branch.${base}.remote`]) || '').trim() || 'origin'
@@ -1275,13 +1444,13 @@ const prPlan = (b, info) => {
   if (ahead === '0') return { why: `${b.branch} holds nothing that ${base} lacks` }
   return { base, remote, repo, open: Array.isArray(open) && open.length ? open[0] : null }
 }
-// Pushes the track's branch and opens its pull request, or says why not:
-// {pr: {url, created} | null, pushed, why}. A failure is the answer's why,
-// never a throw.
-const pullRequest = (b, info, body) => {
+// Pushes the track's branch and opens its pull request, titled title, or
+// says why not: {pr: {url, created} | null, pushed, why}. A failure is the
+// answer's why, never a throw.
+const pullRequest = (b, tip, body, title) => {
   let plan
   try {
-    plan = prPlan(b, info)
+    plan = prPlan(b, tip)
   } catch (e) {
     return { pr: null, pushed: false, why: firstLine(e) }
   }
@@ -1291,7 +1460,7 @@ const pullRequest = (b, info, body) => {
   // remote branch only while it is still at the merged tip; when the remote
   // has no such branch any more, git rejects that lease as stale, and the
   // push expects no branch there instead.
-  const leaseFile = restartedPathOf(b.root, b.track)
+  const leaseFile = restartedPathOf(b.root, b.slug)
   const restarted = (readText(leaseFile) || '').trim()
   // Never tags, whatever the user's push.followTags says.
   const push = (lease) => run('git', ['-C', b.root, 'push', '--no-follow-tags', ...(lease === undefined ? [] : [`--force-with-lease=${ref}:${lease}`]), plan.remote, `${ref}:${ref}`], { timeout: PUSH_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })
@@ -1307,7 +1476,7 @@ const pullRequest = (b, info, body) => {
     }
   }
   fs.rmSync(leaseFile, { force: true })
-  const file = path.join(runDirOf(b.root, b.runId), 'pull-request.md')
+  const file = path.join(runDirOf(b.runRoot, b.runId), 'pull-request.md')
   fs.writeFileSync(file, prBody(body, b.runId))
   const env = { ...process.env, GH_PROMPT_DISABLED: '1' }
   try {
@@ -1315,7 +1484,7 @@ const pullRequest = (b, info, body) => {
       run('gh', ['pr', 'edit', String(plan.open.number), '--body-file', file, ...plan.repo], { cwd: b.root, env })
       return { pr: { url: plan.open.url, created: false }, pushed: true, why: null }
     }
-    const out = run('gh', ['pr', 'create', '--base', plan.base, '--head', b.branch, '--title', b.track, '--body-file', file, ...plan.repo], { cwd: b.root, env })
+    const out = run('gh', ['pr', 'create', '--base', plan.base, '--head', b.branch, '--title', title, '--body-file', file, ...plan.repo], { cwd: b.root, env })
     const url = out.trim().split('\n').pop().trim()
     return { pr: { url, created: true }, pushed: true, why: null }
   } catch (e) {
@@ -1323,7 +1492,10 @@ const pullRequest = (b, info, body) => {
   }
 }
 // The report's second line: the pull request, or why there is none.
-const prLine = (b, { pr, why }) => (pr ? `Pull request: ${pr.url}` : why === 'the track has no branch yet' ? `No pull request: ${why}.` : `No pull request: ${why}. The work is on the branch ${b.branch}.`)
+const prLine = (b, { pr, why }) => (pr ? `Pull request: ${pr.url}` : why === NO_BRANCH ? `No pull request: ${why}.` : `No pull request: ${why}. The work is on the branch ${b.branch}.`)
+// The second line of a run in several repositories: each one's pull request,
+// or why it has none, by the repository's folder name.
+const prsLine = (pulls) => `Pull requests: ${pulls.map(({ board, pull }) => `${path.basename(board.root)}: ${pull.pr ? pull.pr.url : `none, ${pull.why}${pull.why === NO_BRANCH ? '' : `; the work is on the branch ${board.branch}`}`}`).join('; ')}`
 
 // A thread on the track with one post, linked from the story and blocking
 // it when a key is given. A repeat uses the thread the first try opened, and
@@ -1354,13 +1526,29 @@ const STEPS = {
   // order besides: priority, then how many open stories each one unblocks,
   // then number. Of the other stories, only those the script takes up where
   // they wait, implemented or reviewed and not blocked, as key and status: a
-  // track's stories only grow. A waiting story has no holder.
-  list: (b) => {
-    const waiting = b.listStories().filter((s) => (s.status === 'implemented' || s.status === 'reviewed') && !s.blocked).map((s) => ({ key: s.key, status: s.status }))
-    const keys = pickableKeys(b)
-    const trees = new Set((tryRun('git', ['-C', b.root, 'worktree', 'list', '--porcelain']) || '').split('\n').filter((l) => l.startsWith('worktree ')).map((l) => real(l.slice(9))))
-    const kept = keys.filter((key) => trees.has(real(b.worktreeOf(key))))
-    return { waiting, pickable: [...kept, ...keys.filter((key) => !kept.includes(key))] }
+  // track's stories only grow. A waiting story has no holder. A run with
+  // foreign units lists each of their tracks too, only the tasks it builds
+  // there, and gives trackOf, the track of each foreign key: the foreign
+  // tasks come first, since the start track's wait on them, each list in the
+  // board's order, and those with a worktree before all.
+  list: (b, p, { info }) => {
+    const one = (board, keep) => {
+      const waiting = board.listStories().filter((s) => (s.status === 'implemented' || s.status === 'reviewed') && !s.blocked && keep(s)).map((s) => ({ key: s.key, status: s.status }))
+      const keys = pickableKeys(board).filter((key) => keep({ key }))
+      const trees = new Set((tryRun('git', ['-C', board.root, 'worktree', 'list', '--porcelain']) || '').split('\n').filter((l) => l.startsWith('worktree ')).map((l) => real(l.slice(9))))
+      const kept = keys.filter((key) => trees.has(real(board.worktreeOf(key))))
+      return { waiting, kept, rest: keys.filter((key) => !kept.includes(key)) }
+    }
+    const mine = one(b, () => true)
+    const others = foreignBoards(b, info).map(({ unit, board }) => ({ track: unit.track, ...one(board, needed(unit)) }))
+    if (!others.length) return { waiting: mine.waiting, pickable: [...mine.kept, ...mine.rest] }
+    const trackOf = {}
+    for (const o of others) for (const key of [...o.waiting.map((w) => w.key), ...o.kept, ...o.rest]) trackOf[key] = o.track
+    return {
+      waiting: [...others.flatMap((o) => o.waiting), ...mine.waiting],
+      pickable: [...others.flatMap((o) => o.kept), ...mine.kept, ...others.flatMap((o) => o.rest), ...mine.rest],
+      trackOf,
+    }
   },
 
   // The facts the script decides by, and no text of the story: a courier
@@ -1376,7 +1564,7 @@ const STEPS = {
   context: (b, p) => missing(p, 'key') || (() => {
     const story = b.listStories().find((s) => s.key === p.key)
     if (!story) return { ok: false, error: `no story ${p.key} in the track` }
-    const clarified = typeof (readJson(clarityPathOf(b.root)) || {})[story.key] === 'string'
+    const clarified = typeof (readJson(clarityPathOf(b.runRoot)) || {})[story.key] === 'string'
     const { findings, uncounted, earlier } = findingsOf(story)
     const count = (groups) => groups.reduce((n, g) => n + g.findings.length, 0)
     return {
@@ -1403,8 +1591,8 @@ const STEPS = {
   // relative to <dir>), doc_id, board_id and board. Only a success is
   // remembered; a failure is exported again by the next call.
   'design-export': (b) => {
-    const dir = path.join(runDirOf(b.root, b.runId), 'design')
-    const done = path.join(runDirOf(b.root, b.runId), 'design-export.json')
+    const dir = path.join(runDirOf(b.runRoot, b.runId), 'design')
+    const done = path.join(runDirOf(b.runRoot, b.runId), 'design-export.json')
     const had = readJson(done)
     if (had && had.dir === dir) return had
     const refuse = (what) => ({ ok: false, error: `the design could not be exported: ${what}`, retry: false })
@@ -1458,7 +1646,7 @@ const STEPS = {
     try { fresh = JSON.parse(b.omni(['checks', '--json'])) } catch {}
     if (!fresh || typeof fresh.fast !== 'string' || !fresh.fast.trim()) return not('omni checks gives no fast command: add fast to the [checks] table of .omni.toml')
     excludeOmni(b)
-    const { checks } = updateRun(b.root, b.runId, (info) => ({ ...info, checks: checksOf(fresh, info.set) }))
+    const { checks } = updateRun(b.runRoot, b.runId, (info) => ({ ...info, checks: checksOf(fresh, info.set) }))
     return { key: p.key, outcome: 'ready', head, checks }
   })(),
 
@@ -1476,7 +1664,7 @@ const STEPS = {
     ;(story.findings || []).forEach((f, i) => { if (!f.resolved) b.write('resolve', p.key, ['--finding', String(i)]) })
     if (story.status !== 'done') b.write('move', p.key, ['--to', 'done'])
     // The report lists it under Built, with the commits up to its head.
-    updateRun(b.root, b.runId, (info) => ({ ...info, landed: [...(info.landed || []).filter((l) => l.key !== p.key || l.base !== null), { key: p.key, base: null, final: head }] }))
+    updateRun(b.runRoot, b.runId, (info) => ({ ...info, landed: [...(info.landed || []).filter((l) => l.key !== p.key || l.base !== null), { key: p.key, base: null, final: head }] }))
     return { key: p.key, head, files: files.length }
   })(),
 
@@ -1498,7 +1686,7 @@ const STEPS = {
     }
     laneAtStart(b, tip)
     dropDoneWorktrees(b, b.listStories(), log)
-    const { checks } = updateRun(b.root, b.runId, (info) => ({ ...info, tip, checks: checksOf(plan.checks, info.set) }))
+    const { checks } = updateRun(b.runRoot, b.runId, (info) => ({ ...info, tip, checks: checksOf(plan.checks, info.set) }))
     return { branch: b.branch, tip, lane: b.lane, checks, base: baseOf(b.root), setup: setupDocOf(b), log }
   },
 
@@ -1529,7 +1717,7 @@ const STEPS = {
   finding: (b, p, { marker, mark }) => missing(p, 'key', 'stage') || (() => {
     const counts = p.counts !== false
     if (!Array.isArray(p.findings) || p.findings.some((f) => !f || typeof f.text !== 'string') || (counts && p.findings.length === 0)) return { ok: false, error: 'the payload needs findings: [{text, files, job?}], at least one when the attempt counts' }
-    const tails = p.findings.map((f) => (f.job === undefined ? '' : jobTail(b.root, b.runId, f.job)))
+    const tails = p.findings.map((f) => (f.job === undefined ? '' : jobTail(b.runRoot, b.runId, f.job)))
     if (tails.includes(null)) return { ok: false, error: `no job ${p.findings.filter((f, i) => tails[i] === null).map((f) => f.job).join(', ')} in run ${b.runId}` }
     const story = b.readStory(p.key)
     const fixed = marker && Number.isInteger(marker.attempt)
@@ -1602,7 +1790,7 @@ const STEPS = {
   // A thread that names a job of the run gets the end of the job's log after
   // its body: the script never has the output.
   'thread-open': (b, p, { marker, mark }) => missing(p, 'title', 'body') || (() => {
-    const tail = p.job === undefined ? '' : jobTail(b.root, b.runId, p.job)
+    const tail = p.job === undefined ? '' : jobTail(b.runRoot, b.runId, p.job)
     if (tail === null) return { ok: false, error: `no job ${p.job} in run ${b.runId}` }
     return openThread(b, { key: p.key, title: p.title, body: tail ? `${p.body.replace(/\n+$/, '')}\n\n${tail}\n` : p.body }, marker, mark)
   })(),
@@ -1669,23 +1857,25 @@ const STEPS = {
   // unblocked so far; the stories after it are tried again by the next pass.
   // A repeat runs the pass again: what the first try wrote is not written twice.
   // The log gives its first 20 lines, and counts the rest.
-  'unblock-pass': (b) => {
+  'unblock-pass': (b, p, { info }) => {
     const unblocked = []
     const lines = []
     const log = () => (lines.length > LISTED ? [...lines.slice(0, LISTED), `and ${lines.length - LISTED} more stories stay blocked on threads that could not be read`] : lines)
+    let entries = []
     try {
-      for (const story of b.listStories()) {
+      entries = unitStories(b, info)
+      for (const { board, story } of entries) {
         let threads
         const waits = []
         try {
-          threads = threadsOf(b, story)
+          threads = threadsOf(board, story)
           if (story.blocked && story.status !== 'done' && story.status !== 'cancelled') {
             for (const d of story.decisions || []) {
               const m = String(d.choice).match(ASKED_ID)
               if (!m) continue
               let q
               try {
-                q = JSON.parse(b.omni(['behaviour', 'question', m[1], '--json']))
+                q = JSON.parse(board.omni(['behaviour', 'question', m[1], '--json']))
                 q = q.question || q
               } catch (e) {
                 throw new Error(`the question ${m[1]} could not be read: ${failure(e)}`)
@@ -1707,41 +1897,43 @@ const STEPS = {
         const recorded = (story.decisions || []).filter((d) => d.by === 'human')
         for (const t of threads || []) {
           if (recorded.some((d) => d.question === t.question && d.choice === t.conclusion)) continue
-          b.write('decision', story.key, ['--question', t.question, '--choice', t.conclusion, '--by', 'human'])
+          board.write('decision', story.key, ['--question', t.question, '--choice', t.conclusion, '--by', 'human'])
         }
         for (const w of waits) {
           const by = w.q.answered_by === 'human' ? 'human' : 'agent'
           if ((story.decisions || []).some((d) => d.question === w.asked && d.choice === w.q.answer.answer && d.by === by)) continue
-          b.write('decision', story.key, ['--question', w.asked, '--choice', w.q.answer.answer, '--by', by])
+          board.write('decision', story.key, ['--question', w.asked, '--choice', w.q.answer.answer, '--by', by])
         }
-        ;(story.findings || []).forEach((f, i) => { if (!f.resolved) b.write('resolve', story.key, ['--finding', String(i)]) })
-        b.write('unblock', story.key)
+        ;(story.findings || []).forEach((f, i) => { if (!f.resolved) board.write('resolve', story.key, ['--finding', String(i)]) })
+        board.write('unblock', story.key)
         unblocked.push(story.key)
       }
     } catch (e) {
-      return { ok: false, unblocked, log: log(), error: failure(e), retry: retryable(e) }
+      return { ok: false, unblocked, log: log(), ...withTracks(entries, unblocked), error: failure(e), retry: retryable(e) }
     }
-    return { unblocked, log: log() }
+    return { unblocked, log: log(), ...withTracks(entries, unblocked) }
   },
 
   // A task parked after its third failed try (in the backlog, not blocked,
   // an open finding marked [attempt 3]) is taken up again by the next run:
   // its open findings are resolved, so that attempts count from 0 (attemptOf).
   // A repeat finds nothing left open on those it did.
-  'retry-pass': (b) => {
+  'retry-pass': (b, p, { info }) => {
     const retried = []
+    let entries = []
     try {
-      for (const story of b.listStories()) {
+      entries = unitStories(b, info)
+      for (const { board, story } of entries) {
         if (story.status !== 'backlog' || story.blocked) continue
         const open = (story.findings || []).map((f, i) => [f, i]).filter(([f]) => !f.resolved)
         if (!open.some(([f]) => Number((String(f.text).match(ATTEMPT) || [])[1]) === 3)) continue
-        for (const [, i] of open) b.write('resolve', story.key, ['--finding', String(i)])
+        for (const [, i] of open) board.write('resolve', story.key, ['--finding', String(i)])
         retried.push(story.key)
       }
     } catch (e) {
-      return { ok: false, retried, error: failure(e), retry: retryable(e) }
+      return { ok: false, retried, ...withTracks(entries, retried), error: failure(e), retry: retryable(e) }
     }
-    return { retried }
+    return { retried, ...withTracks(entries, retried) }
   },
 
   // A new worktree starts at the tip of deliver/<slug>, what the lane last
@@ -1803,18 +1995,22 @@ const STEPS = {
     return { seconds }
   },
 
-  'clarity-pending': (b) => {
-    const seen = readJson(clarityPathOf(b.root)) || {}
-    return { keys: b.listStories().filter((s) => s.status === 'backlog' && !s.blocked && seen[s.key] !== clarityHash(b, s)).map((s) => s.key) }
+  // The foreign units' tasks it builds come first, as list gives them.
+  'clarity-pending': (b, p, { info }) => {
+    const seen = readJson(clarityPathOf(b.runRoot)) || {}
+    const entries = unitStories(b, info)
+    const pending = [...entries.filter((e) => e.track), ...entries.filter((e) => !e.track)].filter(({ board, story: s }) => s.status === 'backlog' && !s.blocked && seen[s.key] !== clarityHash(board, s))
+    const keys = pending.map((e) => e.story.key)
+    return { keys, ...withTracks(entries, keys) }
   },
   // Recorded after the clarity check's own writes (its decisions, its
   // threads), so that they do not make the story pending again.
   'clarity-record': (b, p) => missing(p, 'key') || (() => {
     const hash = clarityHash(b, b.readStory(p.key))
-    withLock(clarityPathOf(b.root), () => {
-      const seen = readJson(clarityPathOf(b.root)) || {}
+    withLock(clarityPathOf(b.runRoot), () => {
+      const seen = readJson(clarityPathOf(b.runRoot)) || {}
       seen[p.key] = hash
-      writeJson(clarityPathOf(b.root), seen)
+      writeJson(clarityPathOf(b.runRoot), seen)
     })
     return { key: p.key, hash }
   })(),
@@ -1829,7 +2025,7 @@ const STEPS = {
     if (unknown.length) return { ok: false, error: `no check ${unknown.join(', ')}; the checks are ${CHECKS.join(', ')}` }
     const odd = Object.keys(p.checks).filter((name) => typeof p.checks[name] !== 'string')
     if (odd.length) return { ok: false, error: `a check is a command, as a string: ${odd.join(', ')}` }
-    return { checks: updateRun(b.root, b.runId, (info) => ({ ...info, checks: { ...info.checks, ...p.checks }, set: { ...info.set, ...p.checks } })).checks }
+    return { checks: updateRun(b.runRoot, b.runId, (info) => ({ ...info, checks: { ...info.checks, ...p.checks }, set: { ...info.set, ...p.checks } })).checks }
   },
 
   // Starts a job and returns once its supervisor has started the command. A
@@ -1837,17 +2033,20 @@ const STEPS = {
   // The id goes in the marker before the job file is written, so that a job
   // file always has its id recorded, and a repeat writes the file of a job
   // whose id was recorded without one.
-  'job-start': (b, p, { marker, mark }) => missing(p, 'name', 'cmd', 'cwd') || (async () => {
+  // A run with foreign units gives every job the OMNI_PART_* variables of
+  // those in repositories of their own (partEnv).
+  'job-start': (b, p, { marker, mark, info }) => missing(p, 'name', 'cmd', 'cwd') || (async () => {
     if (p.key !== undefined && (typeof p.key !== 'string' || !p.key)) return { ok: false, error: 'the payload key, when given, is a story key' }
     const cwd = path.resolve(b.root, p.cwd)
     if (!isDir(cwd)) return { ok: false, error: `the job ${p.name} needs a folder to run in; there is none at ${cwd}` }
-    const dir = jobsDirOf(b.root, b.runId)
+    const dir = jobsDirOf(b.runRoot, b.runId)
     let id = marker && marker.id
     if (!id) {
       id = newJobId(dir, p.key ? `${p.key}-${p.name}` : p.name)
       mark({ id })
     }
-    if (!fs.existsSync(jobFiles(dir, id).job)) writeJson(jobFiles(dir, id).job, { id, run: b.runId, name: p.name, key: p.key || null, cmd: p.cmd, cwd, limitMs: jobLimitMs(p.limitMinutes) })
+    const env = partEnv(b.runRoot, info)
+    if (!fs.existsSync(jobFiles(dir, id).job)) writeJson(jobFiles(dir, id).job, { id, run: b.runId, name: p.name, key: p.key || null, cmd: p.cmd, cwd, limitMs: jobLimitMs(p.limitMinutes), ...(Object.keys(env).length ? { env } : {}) })
     const files = jobFiles(dir, id)
     const started = () => !!(readJson(files.job) || {}).started
     if (!started()) {
@@ -1872,7 +2071,7 @@ const STEPS = {
   // names the job, and an agent reads the log by its path, which job-start
   // gave. done false after maxSeconds (480 at most) while it runs.
   'job-wait': (b, p) => missing(p, 'id') || (async () => {
-    const job = /^[\w.-]+$/.test(p.id) ? jobAt(jobsDirOf(b.root, b.runId), p.id) : null
+    const job = /^[\w.-]+$/.test(p.id) ? jobAt(jobsDirOf(b.runRoot, b.runId), p.id) : null
     if (!job) return { ok: false, error: `no job ${p.id} in run ${b.runId}` }
     const { done, result } = await waitForJob(b, job, p.maxSeconds)
     return { id: p.id, done, ...(done ? { result } : {}) }
@@ -1882,10 +2081,10 @@ const STEPS = {
   // finds the job it made in its record, and a start that made none has
   // nothing to stop.
   'job-kill': (b, p) => {
-    const dir = jobsDirOf(b.root, b.runId)
+    const dir = jobsDirOf(b.runRoot, b.runId)
     let id = p.id
     if (id === undefined && typeof p.start === 'string' && p.start) {
-      id = (recordedOp(b.root, b.runId, 'job-start', p.start) || {}).id
+      id = (recordedOp(b.runRoot, b.runId, 'job-start', p.start) || {}).id
       if (!id || !jobAt(dir, id)) return { id: id || null, killed: false, done: false }
     }
     if (typeof id !== 'string' || !id) return { ok: false, error: 'the payload needs id, or start: the opId of a job-start' }
@@ -1961,7 +2160,7 @@ const STEPS = {
     // the merged pull request brought into the tip as other commits: only the
     // story's own commits, after that fork, are moved onto the tip. With
     // several restarts, the newest fork the tip lacks.
-    const forks = (readText(replacedPathOf(b.root, b.track)) || '').split('\n').map((l) => l.trim()).filter(Boolean)
+    const forks = (readText(replacedPathOf(b.root, b.slug)) || '').split('\n').map((l) => l.trim()).filter(Boolean)
       .map((old) => (tryRun('git', ['-C', b.root, 'merge-base', ref, old]) || '').trim())
       .filter((at) => at && !isAncestorIn(b.root, at, base))
     const fork = forks.find((at) => forks.every((other) => isAncestorIn(b.root, other, at)))
@@ -1975,7 +2174,7 @@ const STEPS = {
       failed = e
     }
     const ended = new Date()
-    recordTiming(b.root, b.runId, { step: 'rebase', op: p.opId, key: p.key, started: began.toISOString(), ended: ended.toISOString(), ms: ended - began, ok: !failed })
+    recordTiming(b.runRoot, b.runId, { step: 'rebase', op: p.opId, key: p.key, started: began.toISOString(), ended: ended.toISOString(), ms: ended - began, ok: !failed })
     if (failed) {
       const files = failed.timedOut ? [] : (tryRun('git', ['-C', wt, '-c', 'core.quotePath=false', 'diff', '--name-only', '-z', '--diff-filter=U']) || '').split('\0').filter(Boolean)
       if (rebasingIn(wt) !== null) tryRun('git', ['-C', wt, 'rebase', '--abort'])
@@ -2064,7 +2263,11 @@ const STEPS = {
     const landedTree = b.git(['rev-parse', `refs/heads/${b.branch}^{tree}`]).trim()
     const finalTree = b.git(['rev-parse', `${final}^{tree}`]).trim()
     if (landedTree !== finalTree) return { ok: false, key: p.key, error: `${b.branch} holds the tree ${short(landedTree)} after the landing, not ${short(finalTree)}, the tree of ${short(final)} that was tested` }
-    updateRun(b.root, b.runId, (info) => ({ ...info, landed: [...(info.landed || []).filter((l) => l.final !== final), { key: p.key, base: p.base, final, ...(p.tests === true ? { tests: true } : {}) }] }))
+    // In a repository other than the run root's, the tip worktree follows
+    // the branch, for the checks that run the landed code of its parts.
+    if (b.foreign) tipAt(b, final)
+    // A foreign unit's landing names its track and its repository.
+    updateRun(b.runRoot, b.runId, (info) => ({ ...info, landed: [...(info.landed || []).filter((l) => l.final !== final), { key: p.key, base: p.base, final, ...(p.tests === true ? { tests: true } : {}), ...(b.track !== info.track ? { track: b.track, root: b.root } : {}) }] }))
     const files = b.git(['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', p.base, final]).split('\0').filter(Boolean)
     try {
       if (p.tests === true) {
@@ -2114,38 +2317,52 @@ const STEPS = {
   // omni-deliver.js does, and a repeat of this finish goes on without the
   // lock, to post it then. A repeat posts only when the first try did not:
   // its marker says so, or the Run thread holds the report already, as after
-  // a try that was cut off right after its post.
+  // a try that was cut off right after its post. A run with foreign units
+  // pushes and opens a pull request in each repository of its own as well,
+  // each titled with the start track and with the report as its text, the
+  // report's second line lists them all, and the lock of every repository is
+  // given up; the Run thread gets one report.
   finish: (b, p, { info, marker, mark }) => {
     if (!p.report || typeof p.report !== 'object' || Array.isArray(p.report)) return { ok: false, error: 'the payload needs report: {outcomes, council}' }
+    const others = foreignRepos(b, info)
     try {
-      const stopped = stopJobs(runningJobs(b.root, [b.runId])).map(({ job }) => job.id)
+      const stopped = stopJobs(runningJobs(b.runRoot, [b.runId])).map(({ job }) => job.id)
       const body = reportText(b, info, p.report)
-      // The pull request first, so that the report on the Run thread names
-      // it; a repeat goes on with what the first try did.
+      // The pull requests first, so that the report on the Run thread names
+      // them; a repeat goes on with what the first try did.
       let pull = marker && marker.pull
       if (!pull) {
-        pull = pullRequest(b, info, body)
+        pull = pullRequest(b, info.tip, body, info.track)
         mark({ pull })
       }
+      const pulls = { ...(marker && marker.pulls) }
+      for (const o of others) {
+        if (pulls[o.root]) continue
+        pulls[o.root] = pullRequest(o.board, o.tip, body, info.track)
+        mark({ pulls: { ...pulls } })
+      }
+      const all = [{ board: b, pull }, ...others.map((o) => ({ board: o.board, pull: pulls[o.root] }))]
       const [title, ...rest] = body.split('\n')
-      const text = [title, prLine(b, pull), ...rest].join('\n')
-      const report = path.join(runDirOf(b.root, b.runId), 'report.md')
+      const text = [title, others.length ? prsLine(all) : prLine(b, pull), ...rest].join('\n')
+      const prs = others.length ? { prs: all.map(({ board, pull: one }) => ({ root: board.root, ...one })) } : {}
+      const report = path.join(runDirOf(b.runRoot, b.runId), 'report.md')
       fs.writeFileSync(report, text)
       const summary = `Report of ${b.runId}`
       if (!(marker && (marker.posted || (readThread(b, info.thread).posts || []).some((post) => post.summary === summary)))) {
         try {
           b.post(info.thread, summary, text)
         } catch (e) {
-          return { ok: false, thread: info.thread || null, posted: false, report, stopped, ...pull, error: `the report could not be posted: ${failure(e)}`, retry: retryable(e) }
+          return { ok: false, thread: info.thread || null, posted: false, report, stopped, ...pull, ...prs, error: `the report could not be posted: ${failure(e)}`, retry: retryable(e) }
         }
         mark({ posted: true })
       }
-      return { thread: info.thread, posted: true, report, stopped, ...pull }
+      return { thread: info.thread, posted: true, report, stopped, ...pull, ...prs }
     } finally {
       // Marked first, so that a repeat that finds no lock knows this finish
       // gave it up.
       mark({ released: true })
       dropLock(b.root, b.runId)
+      for (const o of others) dropLock(o.root, b.runId)
     }
   },
 }
@@ -2175,8 +2392,10 @@ const start = (flags) => {
   const top = (tryRun('git', ['rev-parse', '--show-toplevel']) || '').trim() || null
   let root = top || here
   let setupTask
+  let listed
   try {
-    setupTask = setupTaskOf(boardOf(root, runId, track).listStories())
+    listed = boardOf(root, runId, track).listStories()
+    setupTask = setupTaskOf(listed)
   } catch (e) {
     return { ok: false, received, error: `the track's tasks could not be listed: ${failure(e)}`, retry: retryable(e) }
   }
@@ -2220,30 +2439,63 @@ const start = (flags) => {
   if (taken.replay) return taken.replay
   if (taken.refused) return { ok: false, received, error: taken.refused, retry: false }
   let body
+  // What startRun hands back besides its body: the repositories whose lock
+  // it took, and the units as run.json keeps them.
+  const ctx = { listed, track, force, session, opId, now, locked: [], units: null }
   try {
-    body = startRun(boardOf(root, runId, track), log, setupTask)
+    body = startRun(boardOf(root, runId, track), log, setupTask, ctx)
   } catch (e) {
     body = { ok: false, error: failure(e), retry: retryable(e) }
   }
-  // A start that stops gives the lock up, and says what it did before.
+  // A start that stops gives the locks up, and says what it did before.
   if (body.ok === false) {
     dropLock(root, runId)
+    for (const other of ctx.locked) dropLock(other, runId)
     return { ok: false, received, error: body.error, retry: body.retry === true, log }
   }
   body = { ok: true, received, ...body }
   fs.mkdirSync(path.join(runDirOf(root, runId), 'in'), { recursive: true })
-  writeJson(runPathOf(root, runId), { run: runId, track, root, thread: body.thread, started: now.toISOString(), tip: body.tip, checks: body.checks, landed: [] })
+  writeJson(runPathOf(root, runId), { run: runId, track, root, thread: body.thread, started: now.toISOString(), tip: body.tip, checks: body.checks, landed: [], ...(ctx.units ? { slug: slugOf(track), units: ctx.units } : {}) })
   recordOp(root, runId, 'start', opId, body)
   return body
 }
 
 // Everything that can stop the run comes before anything that changes the
-// board or the branch. A setup run does nothing with git: repo-open does it
-// once the setup task has landed.
-const startRun = (b, log, setupTask = null) => {
+// board or the branch. A setup run does nothing with git in the run root:
+// repo-open does it once the setup task has landed.
+const startRun = (b, log, setupTask = null, ctx = {}) => {
   const { root } = b
   const repo = setupTask ? null : repoPlan(b)
   if (repo && repo.ok === false) return repo
+  // The foreign units, and in each repository of their own what the start
+  // repository gets: the lock, the stories folder, the plan of its
+  // deliver/<slug> and its checks, and a tip worktree that can be made. A
+  // unit in the run root's repository shares its branch, lane and checks.
+  let units
+  try {
+    units = unitsOf(b, ctx.listed || b.listStories())
+  } catch (e) {
+    if (e.refused) return { ok: false, error: e.message, retry: false }
+    throw e
+  }
+  const repos = []
+  for (const unit of units) {
+    if (real(unit.root) === real(root)) continue
+    let repoOf = repos.find((r) => real(r.root) === real(unit.root))
+    if (!repoOf) {
+      const board = unitBoard(b, unit)
+      const held = lockRepo(board, ctx, log)
+      if (held) return { ok: false, error: held, retry: false }
+      const unwritable = probeStories(board)
+      if (unwritable) return unwritable
+      const plan = repoPlan(board)
+      if (plan.ok === false) return { ...plan, error: `${board.root}: ${plan.error}` }
+      if (fs.existsSync(board.tipDir) && (!isWorktree(board.root, board.tipDir) || !ownTree(board.tipDir))) return { ok: false, error: `${board.tipDir} is not a worktree of ${board.root}, so it cannot be the tip worktree; move it away` }
+      repoOf = { root: unit.root, board, plan, units: [] }
+      repos.push(repoOf)
+    }
+    repoOf.units.push(unit)
+  }
   // Whether the track has a behaviour tree, which decides where a question
   // for the human goes. A list that fails counts as no tree, with the error
   // in the log.
@@ -2266,17 +2518,8 @@ const startRun = (b, log, setupTask = null) => {
   } catch (e) {
     log.push(`The docs could not be listed, so no task writes back to Operations and Tables: ${failure(e)}`)
   }
-  // The stories folder lies beside the checkout, where a session's sandbox
-  // lets nothing write unless the human added it: found here, not at the
-  // first worktree.
-  try {
-    fs.mkdirSync(b.storiesDir, { recursive: true })
-    const probe = path.join(b.storiesDir, `.omni-write-${process.pid}`)
-    fs.writeFileSync(probe, '')
-    fs.rmSync(probe, { force: true })
-  } catch (e) {
-    return { ok: false, error: `${b.storiesDir} cannot be written (${e.code || e.message}): add ${b.storiesDir} to this session's working directories, then start again` }
-  }
+  const unwritable = probeStories(b)
+  if (unwritable) return unwritable
 
   // The run's thread, named as omni-deliver.js names it: finish posts the
   // report there.
@@ -2284,6 +2527,7 @@ const startRun = (b, log, setupTask = null) => {
   let tip = null
   try {
     if (repo) tip = branchAt(b, repo, log)
+    for (const r of repos) r.tip = branchAt(r.board, r.plan, log)
   } catch (e) {
     if (e.refused) return { ok: false, error: e.message, retry: false }
     throw e
@@ -2295,20 +2539,42 @@ const startRun = (b, log, setupTask = null) => {
   for (const { run, job } of stopJobs(runningJobs(root, runsIn(root)))) log.push(`Stopped the job ${job.id} of run ${run}, which had ended`)
 
   if (repo) laneAtStart(b, tip)
+  for (const r of repos) {
+    laneAtStart(r.board, r.tip)
+    tipAt(r.board, r.tip)
+  }
 
   // A story another run holds is released: this run holds the lock, so no
   // other run of this checkout is alive. A working story nobody holds (a claim
   // whose run died before it could be released) is released as well: no run
-  // can move or claim it otherwise.
+  // can move or claim it otherwise. So are the foreign units' tasks the run
+  // builds, each with its track.
   const released = []
+  const releasable = (story) => !(story.holder ? story.holder.run === b.runId : !WORKING.includes(story.status))
   for (const story of b.listStories()) {
-    if (story.holder ? story.holder.run === b.runId : !WORKING.includes(story.status)) continue
+    if (!releasable(story)) continue
     released.push({ key: story.key, status: b.write('release', story.key).status })
+  }
+  for (const unit of units) {
+    const board = unitBoard(b, unit)
+    for (const story of board.listStories().filter(needed(unit))) {
+      if (releasable(story)) released.push({ key: story.key, track: unit.track, status: board.write('release', story.key).status })
+    }
   }
   // The track's stories as keys and counts: the script lists them itself
   // when it needs more.
   const stories = b.listStories()
   if (repo) dropDoneWorktrees(b, stories, log)
+  for (const r of repos) dropDoneWorktrees(r.board, r.units.flatMap((unit) => unitBoard(b, unit).listStories().filter(needed(unit))), log)
+  // The units for the script, and for run.json, by track.
+  const unitBody = units.map((unit) => {
+    const r = repos.find((x) => real(x.root) === real(unit.root))
+    const board = r ? r.board : b
+    // A unit in the run root's repository shares its lane and branch, which a setup run has not made yet.
+    const shared = !r && !repo
+    return { track: unit.track, part: unit.part, root: unit.root, laneDir: shared ? null : board.lane, branch: shared ? null : board.branch, checks: r ? r.plan.checks : repo ? repo.checks : checksOf({}), tip: r ? r.tip : tip, tipDir: r ? board.tipDir : null }
+  })
+  if (units.length) ctx.units = Object.fromEntries(units.map((unit, i) => [unit.track, { part: unit.part, root: unit.root, partDir: unit.partDir, needs: unit.needs, checks: unitBody[i].checks, tip: unitBody[i].tip }]))
   const counts = {}
   for (const s of stories) counts[s.status] = (counts[s.status] || 0) + 1
   return {
@@ -2327,8 +2593,39 @@ const startRun = (b, log, setupTask = null) => {
     released,
     log,
     setup: setupDocOf(b),
+    ...(units.length ? { units: unitBody } : {}),
   }
 }
+
+// The stories folder lies beside the checkout, where a session's sandbox
+// lets nothing write unless the human added it: found at the start, not at
+// the first worktree. null when it can be written.
+const probeStories = (b) => {
+  try {
+    fs.mkdirSync(b.storiesDir, { recursive: true })
+    const probe = path.join(b.storiesDir, `.omni-write-${process.pid}`)
+    fs.writeFileSync(probe, '')
+    fs.rmSync(probe, { force: true })
+    return null
+  } catch (e) {
+    return { ok: false, error: `${b.storiesDir} cannot be written (${e.code || e.message}): add ${b.storiesDir} to this session's working directories, then start again` }
+  }
+}
+// The lock of a foreign unit's repository, under the run's id, as the run
+// root's: refused while a run that is alive holds it, unless the start has
+// force; a stale lock is taken over, and the log says so. null once taken.
+const lockRepo = (board, ctx, log) => withLock(lockPathOf(board.root), () => {
+  const held = readJson(lockPathOf(board.root))
+  if (held && held.run !== board.runId) {
+    const stale = staleness(held)
+    if (!stale && !ctx.force) return `${board.root} is held by run ${held.run} for track ${held.track}, last heard from at ${held.heartbeat || held.started}; start with force if that run is dead`
+    log.push(`Took over the lock of ${board.root} from run ${held.run} for track ${held.track}: ${stale || 'start with force'}`)
+  }
+  const at = (ctx.now || new Date()).toISOString()
+  writeJson(lockPathOf(board.root), { run: board.runId, track: ctx.track || null, pid: ctx.session ?? null, op: ctx.opId || null, started: at, heartbeat: at })
+  if (ctx.locked) ctx.locked.push(board.root)
+  return null
+})
 
 // ---- the repository: the deliver branch, the checks, the lane --------------
 // The track's task that sets the project up, by its title in any case,
@@ -2408,10 +2705,10 @@ const branchAt = (b, { head, was, move }, log) => {
       throw Object.assign(new Error(diverged(b)), { refused: true })
     }
     // The oldest tip not pushed over yet is the one the remote still has.
-    const file = restartedPathOf(b.root, b.track)
+    const file = restartedPathOf(b.root, b.slug)
     fs.mkdirSync(path.dirname(file), { recursive: true })
     if (!(readText(file) || '').trim()) fs.writeFileSync(file, `${was}\n`)
-    fs.appendFileSync(replacedPathOf(b.root, b.track), `${was}\n`)
+    fs.appendFileSync(replacedPathOf(b.root, b.slug), `${was}\n`)
   }
   log.push({
     create: `${b.branch} created at ${short(head)}, the checkout's HEAD`,
@@ -2528,6 +2825,12 @@ const PAYLOAD_PATH = /^(.+)\/\.omni\/runs\/([^/]+)\/in\/[^/]+\.json$/
 const applyStep = async (root, runId, info, name, payload, received, fill = (p) => ({ payload: p })) => {
   const step = STEPS[name]
   const refuse = (error) => ({ ok: false, received, error, retry: false })
+  // A step of a foreign unit's task carries its track and runs on that
+  // unit's board; one without a track, or with the start track, runs on the
+  // start track's board, as in a run of one track.
+  const units = foreignUnits(info)
+  const routed = payload.track === undefined || payload.track === info.track ? null : units.find((u) => u.track === payload.track)
+  if (payload.track !== undefined && payload.track !== info.track && !routed) return refuse(`no track ${JSON.stringify(payload.track)} in run ${runId}, which builds ${[info.track, ...units.map((u) => u.track)].join(', ')}`)
   const writes = WRITES.has(name)
   let marker = null
   if (writes) {
@@ -2541,6 +2844,12 @@ const applyStep = async (root, runId, info, name, payload, received, fill = (p) 
   // without the lock, unless another run has taken it since.
   const released = name === 'finish' && marker && marker.released === true && !fs.existsSync(lockPathOf(root))
   if (!released && !holdLock(root, runId)) return refuse(`run ${runId} no longer holds the lock`)
+  // Every call keeps the locks of the run's other repositories alive too; a
+  // step in one whose lock another run has taken is refused.
+  if (!released) {
+    const others = [...new Set(units.map((u) => real(u.root)).filter((r) => r !== real(root)))]
+    for (const other of others) if (!holdLock(other, runId) && routed && real(routed.root) === other) return refuse(`run ${runId} no longer holds the lock of ${other}`)
+  }
   // The parts of the agents' results the payload names, before any write.
   const filled = fill(payload)
   if (filled.refused) return refuse(filled.refused)
@@ -2559,7 +2868,8 @@ const applyStep = async (root, runId, info, name, payload, received, fill = (p) 
   const began = new Date()
   let body
   try {
-    body = { ok: true, received, ...(await step(boardOf(root, runId, info.track), payload, { info, marker, mark })) }
+    const board = routed ? boardOf(routed.root, runId, routed.track, { runRoot: root, slug: info.slug || slugOf(info.track) }) : boardOf(root, runId, info.track)
+    body = { ok: true, received, ...(await step(board, payload, { info, marker, mark })) }
   } catch (e) {
     body = { ok: false, received, error: failure(e), retry: retryable(e) }
   }

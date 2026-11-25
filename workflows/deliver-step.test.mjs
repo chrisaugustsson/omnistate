@@ -27,8 +27,10 @@ function deadPid() {
 }
 
 // A checkout `app` with one commit, the fake omni, and a live process standing
-// in for the Claude Code session whose pid the lock holds.
-function scratch(t, stories = [], threads = [], extra = {}) {
+// in for the Claude Code session whose pid the lock holds. With options.svc, a
+// second checkout `svc` beside it, with a commit of its own, whose folder `api`
+// is the part svc of the track svc; app is the part app of the track board.
+function scratch(t, stories = [], threads = [], extra = {}, options = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "deliver-step-")));
   const repo = join(root, "app");
   mkdirSync(repo);
@@ -39,13 +41,24 @@ function scratch(t, stories = [], threads = [], extra = {}) {
   writeFileSync(join(repo, "README"), "app\n");
   git(repo, "add", ".gitignore", "README");
   git(repo, "commit", "-q", "-m", "init");
+  const svc = join(root, "svc");
+  if (options.svc) {
+    mkdirSync(join(svc, "api"), { recursive: true });
+    git(svc, "init", "-q", "-b", "main");
+    git(svc, "config", "user.email", "test@example.com");
+    git(svc, "config", "user.name", "Test");
+    writeFileSync(join(svc, "api", "README"), "svc\n");
+    git(svc, "add", "api/README");
+    git(svc, "commit", "-q", "-m", "init svc");
+  }
+  const linked = options.svc ? { tracks: [{ name: "board", part: "app" }, { name: "svc", part: "svc" }], parts: { app: repo, svc: join(svc, "api") } } : {};
 
   const bin = join(root, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "omni"), `#!/bin/sh\nexec "${process.execPath}" "${fakeOmni}" "$@"\n`);
   chmodSync(join(bin, "omni"), 0o755);
   const statePath = join(root, "omni-state.json");
-  writeFileSync(statePath, JSON.stringify({ stories, threads, calls: [], checks: { fast: "true", stack_up: "true", stack: "true" }, ...extra }));
+  writeFileSync(statePath, JSON.stringify({ stories, threads, calls: [], checks: { fast: "true", stack_up: "true", stack: "true" }, ...linked, ...extra }));
   // A job a test left running is stopped, with its supervisor, before its folders go.
   t.after(() => {
     for (const run of existsSync(join(repo, ".omni", "runs")) ? readdirSync(join(repo, ".omni", "runs")) : []) {
@@ -72,6 +85,10 @@ function scratch(t, stories = [], threads = [], extra = {}) {
     session,
     lock: join(repo, ".omni", "run.lock"),
     lane: join(root, "app-stories", "_lane"),
+    svc,
+    svcLock: join(svc, ".omni", "run.lock"),
+    svcLane: join(root, "svc-stories", "_lane"),
+    svcTip: join(root, "svc-stories", "_tip"),
     state,
     edit: (change) => {
       const s = state();
@@ -3851,4 +3868,134 @@ test("no output the script reads passes 2,000 characters, however long a story's
   const over = sizes.filter(([, n]) => n > 2000);
   assert.deepEqual(over, [], `the largest: ${JSON.stringify([...sizes].sort((a, b) => b[1] - a[1]).slice(0, 5))}`);
   assert.ok(sizes.length >= 39, sizes.length);
+});
+
+// ---- a run across parts -----------------------------------------------------------------
+
+// A slice cut across two parts: US-1, on the track svc of the part svc in the
+// checkout svc, blocks US-2 on the track board; US-3 on board waits on
+// nothing, and US-4 on svc is no task of the run's.
+function twoParts(t, us1 = {}, extra = {}) {
+  return scratch(t, [story("US-1", { track: "svc", ...us1 }), story("US-2", { track: "board", blocked_by: ["US-1"] }), story("US-3", { track: "board" }), story("US-4", { track: "svc" })], [], extra, { svc: true });
+}
+const svcSha = (dirs, rev) => git(dirs.svc, "rev-parse", rev).trim();
+const detachedAt = (dir) => [git(dir, "rev-parse", "HEAD").trim(), git(dir, "rev-parse", "--abbrev-ref", "HEAD").trim()];
+
+test("a start whose track waits on a task of another part's track opens that part's repository too: deliver/<slug of the start track> at its HEAD, its lane and its tip worktree detached there, its lock under the run's id, .omni/ excluded; run.json keeps the unit, and the body gives it to the script; a track that waits on no other opens nothing more and asks omni nothing more", (t) => {
+  const dirs = twoParts(t);
+
+  const body = start(dirs);
+
+  assert.equal(body.ok, true, body.error);
+  const head = svcSha(dirs, "HEAD");
+  assert.deepEqual(body.units, [{ track: "svc", part: "svc", root: dirs.svc, laneDir: dirs.svcLane, branch: "deliver/board", checks: body.checks, tip: head, tipDir: dirs.svcTip }]);
+  assert.deepEqual([body.branch, body.lane, body.root], ["deliver/board", dirs.lane, dirs.repo]);
+  assert.equal(svcSha(dirs, "refs/heads/deliver/board"), head);
+  assert.deepEqual([detachedAt(dirs.svcLane), detachedAt(dirs.svcTip)], [[head, "HEAD"], [head, "HEAD"]]);
+  assert.deepEqual([readLock(dirs).run, JSON.parse(readFileSync(dirs.svcLock, "utf8")).run], [body.run, body.run]);
+  assert.match(readFileSync(join(dirs.svc, ".git", "info", "exclude"), "utf8"), /^\.omni\/$/m);
+  const info = JSON.parse(readFileSync(runFile(dirs, body.run, "run.json"), "utf8"));
+  assert.deepEqual([info.slug, info.units], ["board", { svc: { part: "svc", root: dirs.svc, partDir: "api", needs: ["US-1"], checks: body.checks, tip: head } }]);
+
+  const alone = scratch(t, [story("US-1", { track: "board" }), story("US-2", { track: "svc" })], [], {}, { svc: true });
+  const one = start(alone);
+  assert.equal(one.ok, true, one.error);
+  const runJson = JSON.parse(readFileSync(runFile(alone, one.run, "run.json"), "utf8"));
+  assert.deepEqual([one.units, runJson.units, runJson.slug, existsSync(alone.svcLock), existsSync(join(alone.root, "svc-stories"))], [undefined, undefined, undefined, false, false]);
+  assert.deepEqual(alone.state().calls.filter((c) => ["track", "part"].includes(c.argv[0])), []);
+});
+
+test("a start whose foreign part has no folder linked here, or one outside a git checkout, stops before any work, naming the part and the omni link command, and leaves no lock and no thread", (t) => {
+  for (const [what, path, error] of [
+    ["no folder", null, /^the part svc of the track svc, whose US-1 the track board waits on, has no folder linked here \(not_linked: .*\): run omni link <project> --part svc=<path> in the folder that holds it, then start again$/],
+    ["no checkout", "elsewhere", /elsewhere, the folder of the part svc of the track svc, is not in a git checkout with a commit: run omni link <project> --part svc=<path> with the part's folder in its checkout, then start again$/],
+  ]) {
+    const dirs = twoParts(t);
+    if (path) mkdirSync(join(dirs.root, path));
+    dirs.edit((s) => { s.parts.svc = path && join(dirs.root, path); });
+
+    const body = start(dirs);
+
+    assert.deepEqual([body.ok, body.retry], [false, false], what);
+    assert.match(body.error, error, what);
+    assert.deepEqual([existsSync(dirs.lock), existsSync(dirs.svcLock), dirs.state().threads, git(dirs.svc, "branch", "--list", "deliver/board")], [false, false, [], ""], what);
+  }
+});
+
+test("list gives the foreign tasks the run builds first, with trackOf naming their track, then the start track's; a task of the foreign track the run does not build is left out", (t) => {
+  const dirs = twoParts(t);
+  const { run } = start(dirs);
+
+  const body = step(dirs, run, "list");
+
+  assert.deepEqual([body.pickable, body.trackOf, body.waiting], [["US-1", "US-3"], { "US-1": "svc" }, []]);
+});
+
+test("a foreign task's steps, sent with its track, act in its part's repository: its worktree, lane-prepare and lane-land there, which moves that repository's deliver/<slug> and its tip worktree and leaves the start repository alone; run.json's landing names the track and the repository, its dependant becomes pickable, and the report names both; a track the run does not build is refused", (t) => {
+  const dirs = twoParts(t, { status: "reviewed" });
+  const { run, tip: appTip } = start(dirs);
+  const head = svcSha(dirs, "HEAD");
+
+  const wt = step(dirs, run, "worktree", { key: "US-1", track: "svc" });
+  assert.deepEqual(pick(wt), { ok: true, key: "US-1", path: join(dirs.root, "svc-stories", "US-1"), branch: "story/US-1", created: true });
+  commit(wt.path, "api/endpoint.rs");
+  step(dirs, run, "claim", { key: "US-1", stage: "testing", track: "svc" });
+  const prepared = step(dirs, run, "lane-prepare", { key: "US-1", track: "svc" });
+  assert.deepEqual([prepared.outcome, prepared.base, detachedAt(dirs.svcLane)], ["ready", head, [prepared.candidate, "HEAD"]]);
+
+  const landed = step(dirs, run, "lane-land", { key: "US-1", base: prepared.base, track: "svc" });
+
+  assert.deepEqual([landed.ok, landed.landed, landed.final], [true, true, prepared.candidate]);
+  assert.deepEqual([svcSha(dirs, "refs/heads/deliver/board"), detachedAt(dirs.svcTip)], [prepared.candidate, [prepared.candidate, "HEAD"]]);
+  assert.deepEqual([sha(dirs, "refs/heads/deliver/board"), git(dirs.repo, "branch", "--list", "story/*")], [appTip, ""]);
+  assert.equal(dirs.story("US-1").status, "done");
+  assert.deepEqual(JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8")).landed, [{ key: "US-1", base: head, final: prepared.candidate, track: "svc", root: dirs.svc }]);
+  assert.deepEqual(step(dirs, run, "list").pickable, ["US-2", "US-3"]);
+  const nowhere = step(dirs, run, "list", { track: "nope" });
+  assert.deepEqual([nowhere.ok, nowhere.error], [false, `no track "nope" in run ${run}, which builds board, svc`]);
+
+  const body = step(dirs, run, "finish", { report: noReport });
+
+  const text = readFileSync(body.report, "utf8");
+  assert.equal(secondLine(body.report), "Pull requests: app: none, the checkout has no remote; the work is on the branch deliver/board; svc: none, the checkout has no remote; the work is on the branch deliver/board");
+  assert.ok(text.includes(`\n## Built\n- US-1 Story US-1 (track svc): in svc: ${prepared.candidate.slice(0, 7)} feat: api/endpoint.rs\n`), text);
+  assert.ok(text.includes("\n## Not started\n- US-2 Story US-2\n- US-3 Story US-3\n\n"), text);
+  assert.deepEqual([existsSync(dirs.lock), existsSync(dirs.svcLock)], [false, false]);
+});
+
+test("every job of a run with a foreign part gets OMNI_PART_<PART>_ROOT, the tip worktree of its repository, and OMNI_PART_<PART>_DIR, the part's folder there", (t) => {
+  const dirs = twoParts(t);
+  const { run, lane } = start(dirs);
+  const out = join(dirs.root, "env.txt");
+
+  const job = step(dirs, run, "job-start", { name: "stack_up", cmd: `printf '%s\\n%s\\n' "$OMNI_PART_SVC_ROOT" "$OMNI_PART_SVC_DIR" > '${out}'`, cwd: lane, waitSeconds: 30 });
+
+  assert.deepEqual([job.ok, job.done, job.result.ok], [true, true, true]);
+  assert.equal(readFileSync(out, "utf8"), `${dirs.svcTip}\n${join(dirs.svcTip, "api")}\n`);
+});
+
+test("finish in a run across two repositories pushes each one's deliver/<slug> and opens a pull request in each, both titled with the start track and with the report as their text, whose second line lists both; the locks of both are given up and the Run thread gets one report", (t) => {
+  const dirs = twoParts(t);
+  const app = withRemote(dirs);
+  git(dirs.repo, "remote", "set-url", "origin", "https://example.com/acme/app.git");
+  git(dirs.repo, "config", "remote.origin.pushurl", app.bare);
+  const svcBare = join(dirs.root, "svc-origin.git");
+  git(dirs.root, "init", "-q", "--bare", svcBare);
+  git(dirs.svc, "remote", "add", "origin", "https://example.com/acme/svc.git");
+  git(dirs.svc, "config", "remote.origin.pushurl", svcBare);
+  git(dirs.svc, "push", "-q", "origin", "main");
+  const gh = withGh(dirs);
+  const { run, thread: runThread } = start(dirs);
+  const appTip = landOn(dirs, "deliver/board", "badge.rs");
+  const svcTip = landOn({ root: dirs.root, repo: dirs.svc }, "deliver/board", "endpoint.rs");
+
+  const body = step(dirs, run, "finish", { report: noReport });
+
+  assert.deepEqual([body.ok, body.pr, body.prs.map((p) => [p.root, p.pr && p.pr.url, p.pushed, p.why])], [true, { url: "https://example.com/pr/1", created: true }, [[dirs.repo, "https://example.com/pr/1", true, null], [dirs.svc, "https://example.com/pr/2", true, null]]]);
+  assert.deepEqual([app.at("refs/heads/deliver/board"), git(svcBare, "rev-parse", "refs/heads/deliver/board").trim()], [appTip, svcTip]);
+  const [title, second, ...rest] = readFileSync(body.report, "utf8").split("\n");
+  assert.equal(second, "Pull requests: app: https://example.com/pr/1; svc: https://example.com/pr/2");
+  assert.deepEqual(gh.read().prs.map((pr) => [pr.repo, pr.head, pr.base, pr.title, pr.body]), [["example.com/acme/app", "deliver/board", "main", "board", [title, ...rest].join("\n")], ["example.com/acme/svc", "deliver/board", "main", "board", [title, ...rest].join("\n")]]);
+  assert.equal(dirs.state().threads.find((th) => th.id === runThread).posts.length, 1);
+  assert.deepEqual([existsSync(dirs.lock), existsSync(dirs.svcLock)], [false, false]);
 });

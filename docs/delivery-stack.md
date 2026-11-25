@@ -5,8 +5,10 @@ which Claude Code runs with its Workflow tool. It takes a feature's stories
 from the OmniState board, implements, reviews and tests them, and lands them on
 the branch `deliver/<feature slug>`; each story's regression tests are written
 once it has landed, and its changes are written back into the feature's
-`Operations` and `Tables`. The run ends with that branch pushed and one pull
-request, whose text is the report. Only the human starts it, never another
+`Operations` and `Tables`. It also builds the tasks on other parts' tracks
+that its stories wait on, each in its part's repository (see A slice across
+parts). The run ends with that branch pushed and one pull request per
+repository, whose text is the report. Only the human starts it, never another
 skill or workflow. Here a task is a story record on the board: the commands
 (`omni story ...`), the keys and the helper's steps still say story. The
 script holds the flow, but it can run no command itself: every git, omni, gh
@@ -373,6 +375,59 @@ The report lists the stories landed, with their commits. They reach the
 checkout's branch through the feature's pull request, which the human merges
 (see The pull request); the run merges nothing.
 
+## A slice across parts
+
+A track is the work of one part of the project. A slice that crosses parts is
+cut into one task per part, each on a track of its part, chained by
+`blocked_by`: an endpoint task on a service's track blocks the app task that
+calls it. The human starts one run, on the last track; the run builds the
+tasks of the other tracks that its tasks wait on as well, each in its own
+part's repository.
+
+- **Units.** `start` follows the `blockers` of the start track's open tasks,
+  across tracks and through chains, but only to tasks that are not done or
+  cancelled. Each other track it reaches is a unit: its part, from
+  `omni track list` and `omni part list`; the repository the part lives in,
+  the git checkout of `omni part where <part>`; and the keys of the tasks the
+  run builds there. A part with no folder linked on this machine, or one
+  outside a git checkout, stops the start before any work, with the command
+  to run: `omni link <project> --part <part>=<path>`. A track whose tasks wait
+  on no other track has no units, and its run is as described above.
+- **Repositories.** Each repository of a unit other than the start's gets what
+  the start's gets: the lock, under the same run, `.omni/` excluded, its
+  stories folder beside it, `deliver/<slug>` with the slug of the start track,
+  so that one run has one branch name everywhere, its lane worktree and its
+  checks. Several units can share a repository, the start's too.
+- **The tip worktree.** Such a repository also gets `<stories dir>/_tip`, a
+  worktree detached at the tip of its `deliver/<slug>`, which every landing
+  there moves. Every check the run starts has, for each such unit's part,
+  `OMNI_PART_<PART>_ROOT`, that tip worktree, and `OMNI_PART_<PART>_DIR`, the
+  part's folder in it (`<PART>` upper cased, other characters than A-Z and
+  0-9 as `_`). So the start repository's `stack_up` can run the other
+  repositories' landed code, e.g.
+  `HELIOS_DIR=$OMNI_PART_XTOOL_API_ROOT pnpm dev:wision --local-xtool`.
+- **Steps.** A helper step of a task on a unit's track carries that track, and
+  runs in its repository. The run's own files stay in the start's folder.
+  `list` gives the units' tasks first, since the start track's wait on them;
+  the board holds a task back until its blockers on any track are done, so a
+  slice lands in its order by itself.
+- **The script** sends every step of a unit's task with its track, as `list`
+  and the passes name it (`trackOf`). The task's agents work in its
+  repository, its worktree and that repository's lane, read it with
+  `OMNI_TRACK` set to its track, and its checks are its repository's own. The
+  lane's lock stays one for the run, one task at a time across repositories,
+  but a lane check that fails on a repository's base stops the lane of that
+  repository only. The verifier of a task in the start repository is told
+  that its stack runs the other repositories' landed code from their tip
+  worktrees. The write-back of a unit's task goes into the start track's
+  `Operations` and `Tables`, whose how covers the whole change, from the diff
+  in the task's repository.
+- **Finish** pushes and opens a pull request in each repository whose
+  `deliver/<slug>` holds something its base lacks, each titled with the start
+  track and with the report as its text. The report's second line lists them
+  all, or why a repository has none, and names the track of each unit's task
+  and the repository of each landing. Every repository's lock is given up.
+
 ## A new project
 
 A feature of a project with no code yet has a task titled
@@ -566,7 +621,8 @@ prompts leave it out.
 Every check the lane runs has `OMNI_STORY` (the story's key) and `OMNI_RUN`
 (the run) in its environment, and the verifier runs the seed with them too,
 so that a project can tell stories and runs apart: a seed that makes a user
-of its own for each story, for one.
+of its own for each story, for one. A run across parts adds the
+`OMNI_PART_*` variables (see A slice across parts).
 
 The omni CLI on main requires `fast`, `stack_up` and `stack`, and gives only
 those three. The branch `omni-checks-optional` makes every check optional and

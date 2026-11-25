@@ -59,8 +59,10 @@ function liveProcess(t) {
 }
 
 // A checkout `app` with one commit, the fake omni, and a live process standing
-// in for the Claude Code session whose pid the lock holds.
-function scratch(t, stories = [], threads = [], extra = {}) {
+// in for the Claude Code session whose pid the lock holds. With options.svc, a
+// second checkout `svc` beside it, with a commit of its own, whose folder `api`
+// is the part svc of the track svc; app is the part app of the track board.
+function scratch(t, stories = [], threads = [], extra = {}, options = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "omni-deliver-")));
   const repo = join(root, "app");
   mkdirSync(repo);
@@ -71,13 +73,24 @@ function scratch(t, stories = [], threads = [], extra = {}) {
   writeFileSync(join(repo, "README"), "app\n");
   git(repo, "add", ".gitignore", "README");
   git(repo, "commit", "-q", "-m", "init");
+  const svc = join(root, "svc");
+  if (options.svc) {
+    mkdirSync(join(svc, "api"), { recursive: true });
+    git(svc, "init", "-q", "-b", "main");
+    git(svc, "config", "user.email", "test@example.com");
+    git(svc, "config", "user.name", "Test");
+    writeFileSync(join(svc, "api", "README"), "svc\n");
+    git(svc, "add", "api/README");
+    git(svc, "commit", "-q", "-m", "init svc");
+  }
+  const linked = options.svc ? { tracks: [{ name: "board", part: "app" }, { name: "svc", part: "svc" }], parts: { app: repo, svc: join(svc, "api") } } : {};
 
   const bin = join(root, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "omni"), `#!/bin/sh\nexec "${process.execPath}" "${fakeOmni}" "$@"\n`);
   chmodSync(join(bin, "omni"), 0o755);
   const statePath = join(root, "omni-state.json");
-  writeFileSync(statePath, JSON.stringify({ stories, threads, calls: [], checks: { fast: "true", stack_up: "true", stack: "true" }, ...extra }));
+  writeFileSync(statePath, JSON.stringify({ stories, threads, calls: [], checks: { fast: "true", stack_up: "true", stack: "true" }, ...linked, ...extra }));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   const env = { ...process.env, PATH: `${bin}:${dirname(process.execPath)}:${process.env.PATH}`, FAKE_OMNI_STATE: statePath, OMNI_DELIVER_SESSION_PID: String(liveProcess(t)) };
@@ -86,6 +99,7 @@ function scratch(t, stories = [], threads = [], extra = {}) {
   return {
     root,
     repo,
+    svc,
     bin,
     env,
     state,
@@ -3298,4 +3312,55 @@ test("a setup implementer's question the council does not settle is asked on the
   assert.equal(dirs.story("US-1").blocked, true);
   assert.deepEqual(claimsOf(dirs, "US-2"), []);
   assert.equal(existsSync(join(dirs.repo, ".omni", "run.lock")), false);
+});
+
+// ---- a run across parts -----------------------------------------------------------------
+
+test("a run whose task waits on a task of another part's track builds that task first, in its part's repository, every step of it sent with its track, its agents told that repository and its checks run in its lane; then its own, whose verifier is told the other part's landed code; both land, each on deliver/board of its repository, and finish opens a pull request in each", { timeout: 180000 }, async (t) => {
+  const dirs = scratch(t, [story("US-1", { track: "svc", criteria: ["The endpoint answers"] }), story("US-2", { track: "board", blocked_by: ["US-1"], criteria: ["The page shows it"] })], [], {}, { svc: true });
+  // Each checkout's base on a remote of its own, so that gh opens a pull
+  // request in each.
+  for (const [repo, name] of [[dirs.repo, "app"], [dirs.svc, "svc"]]) {
+    const bare = join(dirs.root, `${name}-origin.git`);
+    git(dirs.root, "init", "-q", "--bare", bare);
+    git(repo, "remote", "add", "origin", `https://example.com/acme/${name}.git`);
+    git(repo, "config", "remote.origin.pushurl", bare);
+    git(repo, "push", "-q", "origin", "main");
+  }
+  const fakeGh = fileURLToPath(new URL("./fixtures/fake-gh.mjs", import.meta.url));
+  writeFileSync(join(dirs.bin, "gh"), `#!/bin/sh\nexec "${process.execPath}" "${fakeGh}" "$@"\n`);
+  chmodSync(join(dirs.bin, "gh"), 0o755);
+  dirs.env.FAKE_GH_STATE = join(dirs.root, "gh-state.json");
+  const svcStories = join(dirs.root, "svc-stories");
+
+  const { result, error, calls } = await deliver(dirs);
+
+  assert.equal(error, null);
+  assert.deepEqual(result.landed, ["US-1", "US-2"]);
+  const order = boardLog(dirs);
+  assert.ok(order.indexOf("move US-1 done") < order.indexOf("claim US-2 implementing"), order.join("\n"));
+  // Every step of US-1, the lane's too, carries its track; none of US-2 does.
+  const of = (key) => stepsOf(calls).filter((s) => s.fields.key === key || s.label.endsWith(`:${key}`));
+  assert.deepEqual([...new Set(of("US-1").map((s) => s.fields.track))], ["svc"]);
+  assert.deepEqual([...new Set(of("US-2").map((s) => s.fields.track))], [undefined]);
+  assert.deepEqual([...new Set(stepsNamed(calls, "job-start", "US-1").map((s) => s.fields.cwd))], [join(svcStories, "_lane")]);
+  assert.deepEqual([...new Set(stepsNamed(calls, "job-start", "US-2").map((s) => s.fields.cwd))], [join(dirs.root, "app-stories", "_lane")]);
+  const [impl] = agentsOf(calls, "impl:US-1");
+  assert.ok(impl.prompt.includes(`ONE story of the track "svc" in its own git worktree.\n\n## Your worktree\n${join(svcStories, "US-1")} (branch story/US-1, cut from deliver/board).`), impl.prompt);
+  assert.ok(impl.prompt.includes("OMNI_TRACK='svc' omni story read US-1 --json"), impl.prompt);
+  const [verify1] = agentsOf(calls, "verify:US-1");
+  const [verify2] = agentsOf(calls, "verify:US-2");
+  assert.ok(verify1.prompt.includes(`The lane worktree ${join(svcStories, "_lane")} holds story/US-1`), verify1.prompt);
+  assert.equal(verify1.prompt.includes("OMNI_PART_SVC_ROOT"), false);
+  assert.ok(verify2.prompt.includes(`the part svc, on the track "svc", is landed in ${join(svcStories, "_tip")}, the tip worktree of its repository`), verify2.prompt);
+  assert.ok(verify2.prompt.includes("`OMNI_PART_SVC_ROOT` (that worktree) and `OMNI_PART_SVC_DIR` (the part's folder in it)"), verify2.prompt);
+  // Each task's commit is on deliver/board of its own repository only, and
+  // the svc tip worktree is at its tip.
+  const files = (repo) => git(repo, "ls-tree", "-r", "--name-only", "deliver/board").split("\n").filter(Boolean);
+  assert.deepEqual([files(dirs.svc), files(dirs.repo)], [["US-1.txt", "api/README"], [".gitignore", "README", "US-2.txt"]]);
+  assert.equal(git(join(svcStories, "_tip"), "rev-parse", "HEAD"), git(dirs.svc, "rev-parse", "deliver/board"));
+  assert.equal(result.tip, git(dirs.repo, "rev-parse", "deliver/board").trim());
+  assert.deepEqual([result.pr, result.prs], ["https://example.com/pr/1", [{ root: dirs.repo, pr: "https://example.com/pr/1", why: null }, { root: dirs.svc, pr: "https://example.com/pr/2", why: null }]]);
+  assert.deepEqual(JSON.parse(readFileSync(dirs.env.FAKE_GH_STATE, "utf8")).prs.map((pr) => [pr.repo, pr.head, pr.title]), [["example.com/acme/app", "deliver/board", "board"], ["example.com/acme/svc", "deliver/board", "board"]]);
+  assert.deepEqual([existsSync(join(dirs.repo, ".omni", "run.lock")), existsSync(join(dirs.svc, ".omni", "run.lock"))], [false, false]);
 });
