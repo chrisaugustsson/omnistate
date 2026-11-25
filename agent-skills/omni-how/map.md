@@ -23,7 +23,7 @@ Without the `system-map` skill installed, draw no map and say so in the report, 
 | Outside service | `cloud`, with `ext: 1` | its name |
 
 - `id`: kebab-case. A part listed under `Builds on` or `Used as they are` gets an id that starts with `x-`: the page draws those cards **faint**. The track's own parts, new and changed, are drawn at full strength, also on a rerun after they are built.
-- `sub`: `new`, `changed: <what>` or `exists`.
+- `sub`: `new`, `changed: <what>` or `exists`, followed by ` · <part>` on an operation or table whose owning part is not the track's (`new · xtool-api`).
 - `about`: the part's one line, and `Choice C<n>: <the pick>` for each choice that concerns it.
 
 **Zones.** `Screens` (`Screens and commands` with a command among them), `Operations` and `Tables` from top to bottom, and `Outside` (`cls: 'ext'`) to the right of `Operations`. Leave out an empty zone. Put an operation under the screen that calls it and a table under the operation that writes it; a table that most operations use can be one wide card under all of them. At most five cards in a row: the doc viewer is narrower than a browser tab and the page scales the map to fit.

@@ -46,8 +46,9 @@ Delegate the reading to read-only sub-agents, in parallel, one question each (wi
 - What exists that the track touches: the screens or commands, operations, tables and outside services that the user stories pass through or the Spec names, and which of them call which. Give the agent the story sentences and the Spec's goals. Per part: its name as the code has it, one line on what it does, its file.
 - Every table the track reads or writes, as the schema or the migrations state it: all columns with type, null and default, and the keys and indexes.
 - The conventions a new operation and a new table follow here: how an operation is exposed, named and reports a failure; how tables and columns are named; the type of a key, timestamps, who owns a row, how a deletion is stored; where migrations live.
+- The project's parts the track touches (`omni part list`): per part, its folder and repository, and its **reach**, how the track's part gets to that part's code when a developer runs it locally, from the dev scripts, the environment defaults (a gateway URL, a port-forward) and the project's `Setup guide`: `same checkout` (the local run starts that part's code from the same branch), `local: <how>` (it runs on the developer's machine from its own repository's branch, as a dev script starts it) or `deployed: <environment>` (the local run calls the copy deployed there). Look for a `local` way before settling on `deployed`: a slice is tested whole before any part of it is merged.
 
-Done when every existing part you are about to name traces to a file a sub-agent named.
+Done when every existing part you are about to name traces to a file a sub-agent named, and every part the track touches has its reach.
 
 ### Without code
 
@@ -63,6 +64,8 @@ A table holds what must outlast a request: the things the Spec and the tree say 
 
 The code's conventions are settled: follow them in every name, type and key.
 
+Every operation and table has an **owning part**: the project part (`omni part list`) whose code holds it, which is not always the track's part. A BFF procedure belongs to the BFF's part, an endpoint of a backend service to that service's part, a table to the part whose migrations create it. The outline covers the whole change, whatever part owns each piece; the tasks step puts each part's work on a track of that part, and orders the testing by the reach.
+
 Write both docs as html docs (the `omni` skill's `html-docs.md`), one row or line per fact, so a comment can point at it. **New** and **changed** are measured against the app before this track, and stay so once the parts are built. A part of the track that the code already holds is listed as new or changed like the rest, with its `Shape` written from the code and what is still missing named. The examples are from a booking app on Postgres.
 
 ### `Operations`
@@ -70,16 +73,18 @@ Write both docs as html docs (the `omni` skill's `html-docs.md`), one row or lin
 A doc in the pillar `architecture` titled `Operations` (`omni doc create --track "<name>" --kind html --pillar architecture --title "Operations"`), holding:
 
 - One opening line: the track, and that this is a starting point.
-- `New and changed`: a table with one row per operation.
+- `New and changed`: a table with one row per operation, and one row per layer when the operation is built in more than one part (a BFF procedure and the service endpoint it calls are two rows of the same name).
   - `Operation`: its name in plain words, verb first.
+  - `Part`: its owning part.
   - `What it does`: one line.
   - `Called from`: the screens or commands that call it.
   - `Uses`: the tables it reads or writes and the outside services it reaches.
   - `Shape`: `Not built yet.` The task that builds the operation decides how it is called, what goes in, what comes back and how it fails, and writes that here when it lands.
 - `Builds on`: a table of the existing operations, screens and outside services the track uses as they are, with `Part`, `What it is`, `Connected to` (what calls it and what it calls, among the parts in the two docs) and `Where` (its file).
+- `Parts`: a table with one row per owning part of a new or changed operation or table, the track's own part first, with `Part`, `Folder` (its repository and path) and `Reach` from the track's part (`same checkout`, `local: <how>`, or `deployed: <environment>`). A part reached as `deployed` holds new work the track's local run can call only once it is merged and deployed there, so its slices cannot be tested whole.
 
 ```html
-<tr><td>Book a time</td><td>Stores a booking when the time is still free, and confirms it by email.</td><td>Pick a time</td><td>writes bookings, customers; Email provider</td><td>Not built yet.</td></tr>
+<tr><td>Book a time</td><td>booking-api</td><td>Stores a booking when the time is still free, and confirms it by email.</td><td>Pick a time</td><td>writes bookings, customers; Email provider</td><td>Not built yet.</td></tr>
 ```
 
 A track without operations gets the doc with one line that says so.
@@ -89,7 +94,7 @@ A track without operations gets the doc with one line that says so.
 A doc in the pillar `db` titled `Tables`. Tables are written in full because they are where tasks collide. Per new or changed table:
 
 - An `h2` with the table's name.
-- A line: `New.` or `Changed: <what>.`, then what one row is.
+- A line: `New.` or `Changed: <what>.`, then what one row is, and its owning part when that is not the track's part.
 - A table of every column: `Column`, `Type` (in the database's own types), `Null`, `Default`, `Note`. A changed table is written whole, as it will be, with `New.` or `Changed.` in the note of each column that differs.
 - A list of its keys and indexes, one line each: primary key, unique, foreign key with what a delete does, index.
 
@@ -151,6 +156,7 @@ Done when all of these hold:
 - every user story in scope (without a tree: every thing the `Goals` say the user can do) is carried by the rows of `Operations`, or the doc says the track has none;
 - every new or changed table in `Tables` has each column typed and its keys listed;
 - every pick you made under [Choices](#choices) is a block with an ID;
+- every row of `New and changed` names its owning part, and every owning part has a row under `Parts` with its reach;
 - the `Map` doc plays one flow per user story in scope, or the report says why no map was drawn;
 - the human has the report.
 
@@ -158,6 +164,7 @@ The report, in the chat:
 
 - The links to the how docs, `Map` first (the `omni` skill's Recipes say how a link is built).
 - **Choices**: each ID with its pick in one line and the doc it is in.
+- **Other parts**: each owning part other than the track's, with its reach, and for a `deployed` one that its slices cannot be tested whole, since that part's work must be merged and deployed first.
 - **Waiting**: what hangs on an open part of the tree, with the node.
 - On a rerun: what changed in the docs, and whether the code, a comment or a changed Spec, tree or design caused it.
 - What comes next: "Read the map, then the two docs, and comment on any block. Run omni-how again after you have commented, or for a fresh map once tasks have landed." Cutting the tasks is the tasks step's job, on the human's go.
