@@ -147,6 +147,7 @@ args such as `{"feature": "Rename a project", "storyLimit": 3}`:
 | `reviewers` | 3 | how many stories are in review at once |
 | `storyLimit` | none | the most stories the run takes, for a first run on a feature |
 | `force` | false | takes over the lock of a run the human knows is dead |
+| `clarity` | true | `false` skips the clarity phase: no clarity check runs in that run, the stories go straight to delivery, and the report's notes say that clarity was skipped |
 | `checks` | none | check commands on top of those in `.omni.toml` (see The checks) |
 | `models` | see below | the model of a role: `clarity`, `council`, `impl`, `implRetry`, `review`, `verify`, `tests`, `final`, `docs` or `courier` |
 | `agentTypes` | `omni-<role>` | the agent type of a role (see The agent types); `implRetry` is set apart from `impl` |
@@ -176,7 +177,14 @@ which git ignores.
 - **Setup.** In a setup run only: the task `Set up the project`, first and
   alone, straight in the folder (see A new project).
 - **Clarity.** One check for each backlog story whose text, criteria, linked
-  nodes or decisions changed since its last check. A criterion that names a
+  nodes or decisions changed since its last check. What the run itself writes
+  does not count as a change, or every restart would check again most of the
+  stories it touched: the story's links to the feature's `Operations` and
+  `Tables` docs, into whose rows the docs agent writes each landed story, and
+  the decisions by agent, which implementers, councils and clarity itself
+  record. A human's decision does count, and so does any other linked node,
+  such as a Spec row or a design board. With `clarity: false` no check runs
+  in the run at all, and the report's notes say so. A criterion that names a
   test becomes a test obligation, which the story's test author owns and the
   verifier skips. The check names it by its number, and the helper records
   the decision with the criterion's text from the board; a number the story
@@ -238,7 +246,13 @@ and testing.
    `<stories dir>/<key>`, on the branch
    `story/<key>`. A new worktree is cut from the tip of `deliver/<slug>`; one
    from an earlier attempt is kept, with its commits, and its story is picked
-   first. From the second attempt on, the implementer runs on `implRetry`,
+   first. A `story/<key>` without its worktree, such as the branch of a parked
+   story (see Parking), gets its worktree again on that branch. What an older
+   run left registered of the worktree is reconciled first: a registration
+   whose folder is gone, also a locked one, is unlocked and pruned, and a
+   worktree of `story/<key>` in another folder, such as the stories folder of
+   a checkout that was moved, is moved into `<stories dir>/<key>`, so that
+   `git worktree add` does not stop with "is already used by worktree". From the second attempt on, the implementer runs on `implRetry`,
    and reads every earlier finding, by attempt, on the board. Implementers
    write no tests and never start the stack. A worktree an implementer left with another branch or a
    detached HEAD checked out goes back on `story/<key>` when it is clean, and
@@ -328,6 +342,17 @@ What sends a story back:
   reviewed with no attempt used. Implementers and reviewers finish what they
   hold. For a stack check, the note names the likely cause: a story left
   state on the stack, which `stack_reset` (or `stack_up`) should reset.
+- A verifier that could not exercise the story for a cause outside its diff,
+  such as a browser session that is gone (a redirect to `/login`) or a stack
+  that does not serve an API the criteria need, returns `blocked` with the
+  reason. Its criteria and boards are not read: the story goes back to
+  reviewed with no attempt used and no finding, as when a failed check fails
+  on the tip too, and the lane goes on with the next story. The report's
+  notes name the story and the reason. A second story blocked so in the run
+  stops the lane for the rest of the run, as the same error stopping a second
+  story stops new claims. A defect of the story itself, such as a page or an
+  endpoint its diff adds that fails, is never `blocked`: it is a criterion
+  not met.
 - A rebase conflict sends the story back with no attempt used, to rebase and
   resolve in its worktree, twice per story in a run: from the third, a
   conflict uses an attempt, so that one resolved by a merge, which the lane's
@@ -533,14 +558,20 @@ answer to its question, and when a later run takes it up after parking.
 
 - After the third failed try in a round, the helper's `park` leaves the task
   in the backlog, not blocked, with its findings open, and removes its
-  worktree and `story/<key>`. No thread opens.
+  worktree but keeps `story/<key>`, with the commits of its tries. No thread
+  opens.
 - The report lists it under Failed, `parked after 3 tries`, with the last
   try's findings. A task whose `blocked_by` names it is not pickable on the
   board, and the report lists it under Waiting for another task.
 - The next run's `retry-pass`, after the unblock pass, finds every task in
   the backlog, not blocked, with an open finding marked `[attempt 3]`, and
   resolves its open findings: its tries count from 0 again, with fresh
-  agents.
+  agents. The task's worktree is made again on the `story/<key>` that park
+  kept, and its first implementer of the round is told to continue from the
+  commits there, not to start over, with the findings of the earlier round,
+  resolved by then, saying what failed and what was still left. The lane's
+  rebase brings the branch onto the tip of `deliver/<slug>`, as for any
+  story.
 
 No failure of a task or of a run opens a thread. The Run thread, with the
 report, stays.
@@ -685,9 +716,10 @@ from it as unknown, which the report says. It has, in order:
 - its title, then the pull request's address, or why there is none, naming
   the branch;
 - the run's notes, such as why it stopped taking stories, why the lane
-  stopped, the stories that landed without regression tests or without their
-  write-back, with the reason, and a defect a story's tests found after it
-  landed;
+  stopped, the stories whose verifier was blocked by its environment, with
+  its reason, that clarity was skipped, the stories that landed without
+  regression tests or without their write-back, with the reason, and a defect
+  a story's tests found after it landed;
 - Built: the tasks landed on `deliver/<slug>`, with their commits, each
   task's tests on a line of their own;
 - Waiting on a question: each open question, with its node and its

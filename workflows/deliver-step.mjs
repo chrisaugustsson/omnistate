@@ -85,12 +85,12 @@
 // received, in the order STEPS gives them after start:
 // - start, from flags: run, root, branch, tip, lane, thread (the Run thread),
 //   tree (whether the track has a behaviour tree), how ({operations,
-//   tables}: the IDs of the track's docs Operations and Tables, or null),
-//   checks, base (the branch checked out in the root, or null), setupTask
-//   (the key of the task "Set up the project" while it is not done or
-//   cancelled, else null), stories ({keys, counts by status, blocked}),
-//   released, log and setup (the ID of the project-level architecture doc
-//   titled Setup, else null). deliver/<slug> is created at HEAD, moved
+//   tables}: the IDs of the track's docs Operations and Tables, or null,
+//   which run.json keeps too), checks, base (the branch checked out in the
+//   root, or null), setupTask (the key of the task "Set up the project"
+//   while it is not done or cancelled, else null), stories ({keys, counts
+//   by status, blocked}), released, log and setup (the ID of the
+//   project-level architecture doc titled Setup, else null). deliver/<slug> is created at HEAD, moved
 //   forward to it, kept ahead of it, or started again at HEAD where the two
 //   have diverged and gh lists a merged pull request whose head was its tip;
 //   else start refuses. A setup run, one with a setupTask, does nothing with
@@ -164,9 +164,10 @@
 //   behaviour tree: question <id> on node <node>. The task waits for the
 //   answer.", and blocks the task when block is true
 // - park {key}: key, attempt, removed; the task that failed its third try
-//   goes to the backlog, not blocked, its findings open, and its worktree
-//   and branch are removed (removed: true when both are gone, also when it
-//   never had them); no thread
+//   goes to the backlog, not blocked, its findings open, and its worktree is
+//   removed while its branch story/<key> stays, with the commits of its tries,
+//   for the next round to continue from (removed: true when the worktree is
+//   gone, also when it never had one); no thread
 // - unblock-pass {}, retry-pass {} and clarity-pending {} cover the tasks the
 //   run builds on its units' tracks too, and give trackOf for the foreign
 //   keys among theirs
@@ -177,7 +178,9 @@
 // - retry-pass {}: retried (the keys of the tasks in the backlog, not blocked,
 //   with an open finding marked [attempt 3], whose open findings it resolved)
 // - worktree {key}: key, path, branch, created (true when the story starts on
-//   a branch of its own just cut, false when its branch has earlier work);
+//   a branch of its own just cut, false when its branch has earlier work, such
+//   as the branch a parked task kept); moved (the folder it moved the
+//   worktree of story/<key> from, when that was not the story's folder);
 //   for a worktree found with another branch or a detached HEAD checked out,
 //   also head (that branch, null when detached), commits (those not on
 //   story/<key>, oldest first), back (true when it checked story/<key> out
@@ -185,7 +188,9 @@
 //   and reason, what the implementer has to do about it
 // - sleep {seconds}: seconds
 // - clarity-pending {}: keys
-// - clarity-record {key}: key, hash
+// - clarity-record {key}: key, hash. The hash leaves out what the run itself
+//   writes: the links to the track's Operations and Tables docs (run.json's
+//   how), and the decisions by agent
 // - checks-set {checks: {name: command}}: checks, all six
 // - job-start {name, key?, cmd, cwd, limitMinutes?, waitSeconds?}: id, log.
 //   The command runs with OMNI_RUN set to the run, and OMNI_STORY to the key
@@ -441,7 +446,7 @@ const recordedOp = (root, runId, step, opId) => {
   return Object.hasOwn(ops, opId) ? ops[opId] : null
 }
 // run.json holds the run: its track, root, thread, checks, the tip of
-// deliver/<slug> at its start, and the stories it landed.
+// deliver/<slug> at its start, the track's how, and the stories it landed.
 const runPathOf = (root, runId) => path.join(runDirOf(root, runId), 'run.json')
 // .omni/restarted-<slug> holds the old tip of a deliver/<slug> whose pull
 // request was merged and that a run started again at HEAD. finish's push takes
@@ -989,6 +994,37 @@ const awayFrom = (b, wt, key) => {
   return { ...found, back: false, reason: `${wt} has ${what} checked out, not ${branch}, which is what lands, with ${state}, so the workflow left it as it is: ${first}, check ${branch} out${commits.length ? `, bring over the ${these} with git cherry-pick, oldest first (${listed(commits)})` : ''}, and commit the story's work there.` }
 }
 
+// The worktrees git has registered, each with its path, the ref it has
+// checked out ('' when detached) and whether it is locked.
+const worktreesOf = (root) => (tryRun('git', ['-C', root, 'worktree', 'list', '--porcelain']) || '').split('\n\n').map((entry) => {
+  const lines = entry.split('\n')
+  const at = (name) => lines.find((l) => l === name || l.startsWith(`${name} `))
+  const where = at('worktree')
+  return where ? { path: where.slice(9), ref: (at('branch') || '').slice(7), locked: Boolean(at('locked')) } : null
+}).filter(Boolean)
+// What an older run left of a story's worktree, so that git worktree add does
+// not stop on it with "is already used by worktree at" or "a missing but
+// locked worktree": a registration of the story's folder, or of another one
+// with story/<key> checked out, whose folder is gone is unlocked and pruned;
+// with the story's folder gone, a worktree of story/<key> in another folder,
+// such as the stories folder of a checkout that was moved, is moved to the
+// story's folder, with its commits and what it left uncommitted, and gives
+// the folder it was in. A registered folder that is there is the worktree
+// step's to keep or refuse, as before.
+const reconcileWorktree = (b, wt, branch) => {
+  const ref = `refs/heads/${branch}`
+  const its = worktreesOf(b.root).filter((w) => w.ref === ref || real(w.path) === real(wt))
+  const gone = its.filter((w) => !fs.existsSync(w.path))
+  for (const w of gone) if (w.locked) tryRun('git', ['-C', b.root, 'worktree', 'unlock', w.path])
+  if (gone.length) tryRun('git', ['-C', b.root, 'worktree', 'prune'])
+  if (fs.existsSync(wt)) return null
+  const elsewhere = its.find((w) => w.ref === ref && fs.existsSync(w.path) && real(w.path) !== real(wt))
+  if (!elsewhere) return null
+  fs.mkdirSync(b.storiesDir, { recursive: true })
+  b.git(['worktree', 'move', elsewhere.path, wt])
+  return elsewhere.path
+}
+
 // ---- the lane --------------------------------------------------------------
 // One story at a time is tested in the lane worktree, detached, and lands on
 // deliver/<slug> by a compare-and-swap of the branch.
@@ -1029,8 +1065,9 @@ const laneToTip = (b) => {
 // its place that is not the story's own worktree of this checkout on
 // story/<key>, and the branch with it. whatever: the worktree of a story
 // that has landed already, kept for its test author, goes whatever it has
-// checked out, with what the author left in it.
-const removeWorktree = (b, key, whatever = false) => {
+// checked out, with what the author left in it. branch false keeps
+// story/<key>, as for a parked task, whose next round continues on it.
+const removeWorktree = (b, key, whatever = false, branch = true) => {
   const wt = b.worktreeOf(key)
   if (fs.existsSync(wt)) {
     if (!isWorktree(b.root, wt) || !ownTree(wt) || (!whatever && headRef(wt) !== `refs/heads/story/${key}`)) return false
@@ -1047,7 +1084,7 @@ const removeWorktree = (b, key, whatever = false) => {
     }
   }
   tryRun('git', ['-C', b.root, 'worktree', 'prune'])
-  tryRun('git', ['-C', b.root, 'branch', '-D', `story/${key}`])
+  if (branch) tryRun('git', ['-C', b.root, 'branch', '-D', `story/${key}`])
   return !fs.existsSync(wt)
 }
 // A story's linked threads as `omni thread read` gives them, while the story
@@ -1138,7 +1175,12 @@ const unnumbered = (text) => String(text).replace(/^(?:\[attempt \d+\] ?)+/, '')
 // ---- clarity: .omni/clarity.json -------------------------------------------
 // A backlog story gets a clarity check when what the check reads changed since
 // its last one: its text, its criteria, the text of its linked doc nodes and
-// its decisions. The cache holds a hash of those per story key.
+// its decisions. The cache holds a hash of those per story key. What the run
+// itself writes is left out, else every restart checks again most stories it
+// touched: the links to the track's Operations and Tables docs (info.how), into
+// whose rows the docs agent writes each landed task, and the decisions by
+// agent, which implementers, councils and clarity itself record. A human's
+// decision still counts.
 const VOID = new Set(['hr', 'br', 'img'])
 // The element of the node with this data-omni-id in a doc as `omni doc read`
 // prints it, with everything inside it. A doc in which the node is not found
@@ -1158,12 +1200,16 @@ const nodeText = (doc, id) => {
   }
   return doc.slice(start)
 }
-const clarityHash = (b, story) => fnv1a(JSON.stringify({
-  text: story.text || '',
-  criteria: (story.criteria || []).map((c) => criterionOf(c).text),
-  nodes: (story.links || []).filter((l) => l.doc_id).map((l) => nodeText(b.docText(l.doc_id), l.node_id)),
-  decisions: (story.decisions || []).map((d) => [d.question, d.choice, d.by]),
-}))
+const clarityHash = (b, story, info) => {
+  const how = (info && info.how) || {}
+  const written = new Set([how.operations, how.tables].filter(Boolean))
+  return fnv1a(JSON.stringify({
+    text: story.text || '',
+    criteria: (story.criteria || []).map((c) => criterionOf(c).text),
+    nodes: (story.links || []).filter((l) => l.doc_id && !written.has(l.doc_id)).map((l) => nodeText(b.docText(l.doc_id), l.node_id)),
+    decisions: (story.decisions || []).filter((d) => d.by !== 'agent').map((d) => [d.question, d.choice, d.by]),
+  }))
+}
 
 // Waits for a job to end, for `seconds` at most (480, and by default): done
 // with its result, or done false while it still runs.
@@ -1835,9 +1881,10 @@ const STEPS = {
   })(),
 
   // A task that failed its third try is left in the backlog, not blocked,
-  // with its findings open, and its worktree and branch are removed: no
-  // thread, the next run retries it. A repeat does only what the first try
-  // did not.
+  // with its findings open, and its worktree is removed: no thread, the next
+  // run retries it. Its branch story/<key> stays, with the commits of its
+  // tries, and the next round's worktree is made on it again. A repeat does
+  // only what the first try did not.
   park: (b, p) => missing(p, 'key') || (() => {
     const story = b.readStory(p.key)
     const attempt = attemptOf(story)
@@ -1845,7 +1892,7 @@ const STEPS = {
     if (story.blocked) b.write('unblock', p.key, [])
     // A root that is no repository of its own, as a setup task can leave it,
     // has no worktree to remove, and git there would work in one around it.
-    return { key: p.key, attempt, removed: ownTree(b.root) ? removeWorktree(b, p.key, true) : true }
+    return { key: p.key, attempt, removed: ownTree(b.root) ? removeWorktree(b, p.key, true, false) : true }
   })(),
 
   // A blocked story whose linked threads all have a conclusion gets each
@@ -1950,10 +1997,13 @@ const STEPS = {
   // is made, so that a repeat carries it on. A worktree the first try was
   // still making counts only when it is clean and on story/<key>, since a
   // checkout that was killed leaves one with most of its files missing; else
-  // it is removed and made again.
+  // it is removed and made again. What an older run left registered of the
+  // story's worktree is reconciled first (reconcileWorktree), so that a
+  // parked task's kept branch gets its worktree again.
   worktree: (b, p, { marker, mark }) => missing(p, 'key') || (() => {
     const wt = b.worktreeOf(p.key)
     const branch = `story/${p.key}`
+    const moved = reconcileWorktree(b, wt, branch)
     const known = marker && typeof marker.existed === 'boolean'
     const { existed, fresh } = known ? marker : { existed: fs.existsSync(wt), fresh: !hasBranch(b.root, branch) }
     if (!known) mark({ existed, fresh })
@@ -1965,7 +2015,7 @@ const STEPS = {
       if (fs.existsSync(wt)) return { ok: false, error: `${wt}, a worktree the first try was making, could not be removed; move it away` }
     }
     if (fs.existsSync(wt)) {
-      const body = { key: p.key, path: wt, branch, created: fresh }
+      const body = { key: p.key, path: wt, branch, created: fresh, ...(moved ? { moved } : {}) }
       // The worktree was clean before the switch, so what is uncommitted
       // after one that was cut off is that switch's own.
       if (marker && marker.away) {
@@ -1999,14 +2049,14 @@ const STEPS = {
   'clarity-pending': (b, p, { info }) => {
     const seen = readJson(clarityPathOf(b.runRoot)) || {}
     const entries = unitStories(b, info)
-    const pending = [...entries.filter((e) => e.track), ...entries.filter((e) => !e.track)].filter(({ board, story: s }) => s.status === 'backlog' && !s.blocked && seen[s.key] !== clarityHash(board, s))
+    const pending = [...entries.filter((e) => e.track), ...entries.filter((e) => !e.track)].filter(({ board, story: s }) => s.status === 'backlog' && !s.blocked && seen[s.key] !== clarityHash(board, s, info))
     const keys = pending.map((e) => e.story.key)
     return { keys, ...withTracks(entries, keys) }
   },
   // Recorded after the clarity check's own writes (its decisions, its
   // threads), so that they do not make the story pending again.
-  'clarity-record': (b, p) => missing(p, 'key') || (() => {
-    const hash = clarityHash(b, b.readStory(p.key))
+  'clarity-record': (b, p, { info }) => missing(p, 'key') || (() => {
+    const hash = clarityHash(b, b.readStory(p.key), info)
     withLock(clarityPathOf(b.runRoot), () => {
       const seen = readJson(clarityPathOf(b.runRoot)) || {}
       seen[p.key] = hash
@@ -2455,7 +2505,7 @@ const start = (flags) => {
   }
   body = { ok: true, received, ...body }
   fs.mkdirSync(path.join(runDirOf(root, runId), 'in'), { recursive: true })
-  writeJson(runPathOf(root, runId), { run: runId, track, root, thread: body.thread, started: now.toISOString(), tip: body.tip, checks: body.checks, landed: [], ...(ctx.units ? { slug: slugOf(track), units: ctx.units } : {}) })
+  writeJson(runPathOf(root, runId), { run: runId, track, root, thread: body.thread, started: now.toISOString(), tip: body.tip, checks: body.checks, how: body.how, landed: [], ...(ctx.units ? { slug: slugOf(track), units: ctx.units } : {}) })
   recordOp(root, runId, 'start', opId, body)
   return body
 }

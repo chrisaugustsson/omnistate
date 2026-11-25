@@ -1225,6 +1225,28 @@ test("after 3 failed tries the task is parked: back in the backlog, not blocked,
   assert.equal(agentsOf(calls, "impl:US-2").length, 1);
   assert.deepEqual(result.outcomes.map((o) => [o.key, o.outcome, o.detail]).sort(), [["US-1", "parked", "failed 3 tries"], ["US-2", "done", undefined], ["US-3", "done", undefined]]);
   assert.deepEqual([result.parked, result.waiting], [["US-1"], []]);
+  // The worktree goes, the branch stays with the three tries' commits.
+  assert.equal(existsSync(dirs.worktree("US-1")), false);
+  assert.deepEqual(git(dirs.repo, "log", "--format=%s", "refs/heads/deliver/board..refs/heads/story/US-1").trim().split("\n"), ["feat: US-1.txt", "feat: US-1.txt", "feat: US-1.txt"]);
+});
+
+test("a parked task's next round continues on the branch park kept: its worktree is made on story/<key> again, past a registration an older run left locked with its folder gone, its first implementer is told to continue from the commits there, and the task lands with them", { timeout: 60000 }, async (t) => {
+  const open = [1, 2, 3].map((n) => ({ stage: "review", text: `[attempt ${n}] Still pink`, files: [], resolved: false }));
+  const dirs = scratch(t, [story("US-1", { findings: open })]);
+  const wt = dirs.worktree("US-1");
+  git(dirs.repo, "worktree", "add", "-q", "-b", "story/US-1", wt);
+  commit(wt, "earlier.txt");
+  git(dirs.repo, "worktree", "lock", wt);
+  rmSync(wt, { recursive: true, force: true });
+
+  const { error, calls } = await deliver(dirs);
+
+  assert.equal(error, null);
+  const [impl] = agentsOf(calls, "impl:US-1");
+  assert.equal(worktreeIn(impl.prompt), wt);
+  assert.equal(lineAfter(impl.prompt, "## Your task now\n"), "This is attempt 1 of 3 of this round. The story was parked after the 3 failed attempts of its earlier round, and its branch kept: the worktree is on it again, with the commits of that round. Continue from those commits, do not start over. The findings of that round, resolved now that this round has started, say what failed then, and those of its last attempt what was still left to fix: fix each of those that still holds.");
+  assert.equal(dirs.story("US-1").status, "done");
+  assert.deepEqual(git(dirs.repo, "log", "--format=%s", "main..refs/heads/deliver/board").trim().split("\n").slice(-2), ["feat: US-1.txt", "feat: earlier.txt"]);
 });
 
 test("no courier carries story content: however long a story's text, criteria, decisions and findings, no prompt quotes them and every courier's answer stays within 2,000 characters; every agent is told how to read the story itself", { timeout: 120000 }, async (t) => {
@@ -1789,6 +1811,19 @@ test("clarity starts a check only while the calls made and those set aside for t
   assert.deepEqual(dirs.story("US-1").decisions, [decided, { question: "Which shade?", choice: "Crimson", by: "agent" }]);
   assert.deepEqual((await helperStep(dirs, await nextRun(dirs), "clarity-pending")).keys, ["US-4", "US-5"]);
   assert.deepEqual([result.capped, keys.flatMap((key) => claimsOf(dirs, key))], [true, []]);
+});
+
+test("args.clarity false skips the clarity phase: no clarity check runs, the tasks go straight to delivery and land, and the report's notes say that clarity was skipped", { timeout: 60000 }, async (t) => {
+  const dirs = scratch(t, [story("US-1"), story("US-2")]);
+
+  const { result, error, calls, phases } = await deliver(dirs, { clarity: false });
+
+  assert.equal(error, null);
+  assert.deepEqual(calls.filter((c) => c.label.startsWith("clarity:")), []);
+  assert.deepEqual(result.clarity, []);
+  assert.deepEqual(result.outcomes.map((o) => [o.key, o.outcome]).sort(), [["US-1", "done"], ["US-2", "done"]]);
+  assert.ok(result.notes.includes("Clarity was skipped in this run (args.clarity false): no task got a clarity check, also not the 2 tasks whose check was due."), result.notes.join("\n"));
+  assert.ok(phases.includes("Deliver"));
 });
 
 // A clarity check that ends once `until` holds, or after 30 s, and says what it saw then.
@@ -2500,6 +2535,48 @@ test("a check that fails on the story and again on the base stops the lane for t
   assert.deepEqual([first, second].map((key) => [dirs.story(key).status, dirs.story(key).holder, dirs.story(key).blocked, dirs.story(key).findings || []]), [["reviewed", null, false, []], ["reviewed", null, false, []]]);
   assert.deepEqual([claimsOf(dirs, second).includes("testing"), result.outcomes.find((o) => o.key === second).outcome], [false, "reviewed"]);
   assert.deepEqual(result.lane, "the stack check failed on it, and the stack check on deliver/board without it");
+});
+
+// A verifier the environment kept from its task: it says so with blocked.
+const envBlocked = (reason) => (call, serial, dirs) => ({ criteria: criteriaIn(call, dirs).map((c) => ({ ...c, ok: false, evidence: "Not exercised" })), blocked: { reason } });
+
+test("a verifier that could not exercise its task for a cause outside the task's code says so with blocked: the task goes back to reviewed with no try used and no finding, whatever its criteria say, the lane goes on with the next task, which lands, and the report's note names the task and the reason", { timeout: 120000 }, async (t) => {
+  const dirs = scratch(t, [story("US-1", { criteria: [{ text: "The badge is red", human_check: false }] }), story("US-2")]);
+  const roles = { "verify:US-1": [envBlocked("The browser session is gone: every page redirects to /login")] };
+
+  const { result, error, calls } = await deliver(dirs, { implementers: 1 }, roles);
+
+  assert.equal(error, null);
+  const [verify] = agentsOf(calls, "verify:US-1");
+  assert.deepEqual([verify.schema.properties.blocked.required, verify.schema.required], [["reason"], ["criteria"]]);
+  assert.match(verify.prompt, /\n- blocked is for the environment, never for the story\. Return blocked, with the reason, only when you could not open or exercise the built screen, or the API the criteria need, for a cause outside the story's diff \(`git diff deliver\/board\.\.\.HEAD` in /);
+  assert.match(verify.prompt, /Never return blocked for a defect of the story: /);
+  const us1 = dirs.story("US-1");
+  assert.deepEqual([us1.status, us1.holder, us1.blocked, us1.findings || []], ["reviewed", null, false, []]);
+  assert.deepEqual([agentsOf(calls, "impl:US-1").length, agentsOf(calls, "verify:US-1").length], [1, 1]);
+  assert.deepEqual(result.outcomes.map((o) => [o.key, o.outcome]).sort(), [["US-1", "env_blocked"], ["US-2", "done"]]);
+  assert.ok(result.notes.includes("US-1 went back to reviewed with no try used: its verifier could not exercise it, for a cause outside its code: The browser session is gone: every page redirects to /login."), result.notes.join("\n"));
+  assert.equal(result.lane, null);
+});
+
+test("a second task whose verifier is blocked by the environment stops the lane for the rest of the run: both go back to reviewed with no try used, each named in the notes with its reason, the lane-stop note names both, and a task reviewed after them waits in reviewed unclaimed", { timeout: 120000 }, async (t) => {
+  const dirs = scratch(t, [story("US-1"), story("US-2"), story("US-3")]);
+  const reason = "The stack does not serve /api/badges, which the diff does not touch";
+  const roles = Object.fromEntries(["US-1", "US-2", "US-3"].map((key) => [`verify:${key}`, [envBlocked(reason)]]));
+
+  const { result, error } = await deliver(dirs, {}, roles);
+
+  assert.equal(error, null);
+  const tested = boardLog(dirs).filter((e) => e.endsWith(" testing")).map((e) => e.split(" ")[1]);
+  assert.equal(tested.length, 2, boardLog(dirs).join("\n"));
+  const [first, second] = tested;
+  const third = ["US-1", "US-2", "US-3"].find((key) => !tested.includes(key));
+  const outcome = (key) => result.outcomes.find((o) => o.key === key).outcome;
+  assert.deepEqual([outcome(first), outcome(second), outcome(third)], ["env_blocked", "lane_stopped", "reviewed"]);
+  for (const key of ["US-1", "US-2", "US-3"]) assert.deepEqual([dirs.story(key).status, dirs.story(key).holder, dirs.story(key).findings || []], ["reviewed", null, []]);
+  for (const key of tested) assert.ok(result.notes.includes(`${key} went back to reviewed with no try used: its verifier could not exercise it, for a cause outside its code: ${reason}.`), result.notes.join("\n"));
+  const why = `the verifiers of ${first} and ${second} could not exercise them, for a cause outside their code`;
+  assert.deepEqual([result.lane, result.notes.filter((n) => n.startsWith("The lane stopped on "))], [why, [`The lane stopped on ${second}: ${why}.`]]);
 });
 
 test("after a lane failure the lane worktree goes back to the tip, and the stack, which holds the story's build after its stack_up, is rebuilt there as a job; the verifier's unmet criterion uses an attempt", { timeout: 120000 }, async (t) => {

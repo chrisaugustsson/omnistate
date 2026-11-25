@@ -1631,11 +1631,12 @@ test("context gives as the write-back, for a story clarity has not checked, a cr
   assert.deepEqual(step(dirs, run, "context", { key: "US-1" }).writeBack, [1]);
 });
 
-test("park leaves a task that failed its third try in the backlog, not blocked, with no holder, its findings open and no thread, and removes its worktree and branch; a task that never had them and a repeat say removed too", (t) => {
+test("park leaves a task that failed its third try in the backlog, not blocked, with no holder, its findings open and no thread, and removes its worktree but keeps its branch with the tries' commits; a task that never had them and a repeat say removed too", (t) => {
   const findings = [1, 2, 3].map((n) => ({ stage: "review", text: `[attempt ${n}] Still blue`, files: [], resolved: false }));
   const dirs = scratch(t, [story("US-1", { status: "implemented", findings }), story("US-2", { findings })]);
   const { run } = start(dirs);
   const wt = storyWork(dirs, run, "US-1");
+  const work = git(wt, "rev-parse", "HEAD").trim();
   step(dirs, run, "claim", { key: "US-1", stage: "review" });
 
   const body = step(dirs, run, "park", { key: "US-1", opId: "park-US-1-1" });
@@ -1647,7 +1648,48 @@ test("park leaves a task that failed its third try in the backlog, not blocked, 
   assert.deepEqual(pick(never), { ok: true, key: "US-2", attempt: 3, removed: true });
   const parked = dirs.story("US-1");
   assert.deepEqual([parked.status, parked.blocked, parked.holder, parked.findings.map((f) => [f.text, f.resolved])], ["backlog", false, null, findings.map((f) => [f.text, false])]);
-  assert.deepEqual([existsSync(wt), git(dirs.repo, "branch", "--list", "story/US-1"), questions(dirs)], [false, "", []]);
+  assert.deepEqual([existsSync(wt), sha(dirs, "refs/heads/story/US-1"), git(dirs.repo, "worktree", "list").includes(wt), questions(dirs)], [false, work, false, []]);
+  assert.equal(git(dirs.repo, "branch", "--list", "story/US-2"), "");
+});
+
+test("the next round of a parked task gets its worktree again on the branch park kept, with the tries' commits, and answers created false", (t) => {
+  const findings = [1, 2, 3].map((n) => ({ stage: "review", text: `[attempt ${n}] Still blue`, files: [], resolved: false }));
+  const dirs = scratch(t, [story("US-1", { status: "implemented", findings })]);
+  const { run } = start(dirs);
+  const wt = storyWork(dirs, run, "US-1");
+  const work = git(wt, "rev-parse", "HEAD").trim();
+  step(dirs, run, "claim", { key: "US-1", stage: "review" });
+  step(dirs, run, "park", { key: "US-1" });
+  landOn(dirs, "deliver/board", "landed.rs");
+
+  const body = step(dirs, run, "worktree", { key: "US-1" });
+
+  assert.deepEqual(pick(body), { ok: true, key: "US-1", path: wt, branch: "story/US-1", created: false });
+  assert.deepEqual([git(wt, "rev-parse", "HEAD").trim(), git(wt, "rev-parse", "--abbrev-ref", "HEAD").trim(), readFileSync(join(wt, "badge.rs"), "utf8")], [work, "story/US-1", "badge.rs\n"]);
+});
+
+test("a worktree an older run left registered does not stop the worktree step: the story's folder gone with its registration locked is unlocked and pruned, a registration still there on story/<key> is kept with its work, and a worktree of story/<key> in another folder is moved to the story's folder", (t) => {
+  const dirs = scratch(t, [story("US-1"), story("US-2"), story("US-3")]);
+  const { run } = start(dirs);
+  // US-1: the folder gone, its registration locked, as a git worktree add that was stopped leaves it.
+  const gone = storyWork(dirs, run, "US-1");
+  const goneWork = git(gone, "rev-parse", "HEAD").trim();
+  git(dirs.repo, "worktree", "lock", gone);
+  rmSync(gone, { recursive: true, force: true });
+  // US-2: the folder still there, on story/US-2, with what it left uncommitted.
+  const kept = storyWork(dirs, run, "US-2");
+  writeFileSync(join(kept, "wip.rs"), "wip\n");
+  // US-3: story/US-3 checked out in the stories folder of a checkout that was moved.
+  const old = join(dirs.root, "old-stories", "US-3");
+  git(dirs.repo, "worktree", "add", "-q", "-b", "story/US-3", old, "main");
+  const oldWork = commit(old, "moved.rs");
+
+  const bodies = ["US-1", "US-2", "US-3"].map((key) => step(dirs, run, "worktree", { key }));
+
+  assert.deepEqual(bodies.map((b) => [b.ok, b.path, b.created, b.moved]), [[true, gone, false, undefined], [true, kept, false, undefined], [true, join(dirs.root, "app-stories", "US-3"), false, old]]);
+  assert.deepEqual([git(gone, "rev-parse", "HEAD").trim(), git(gone, "rev-parse", "--abbrev-ref", "HEAD").trim()], [goneWork, "story/US-1"]);
+  assert.equal(readFileSync(join(kept, "wip.rs"), "utf8"), "wip\n");
+  assert.deepEqual([git(bodies[2].path, "rev-parse", "HEAD").trim(), existsSync(old)], [oldWork, false]);
 });
 
 test("exhaust is no longer a step: the helper refuses it", (t) => {
@@ -2257,9 +2299,31 @@ test("a story's clarity check is pending again when its text, criteria, decision
   assert.deepEqual(pendingAfter(spec({ other: "Changed elsewhere.", inner: "Badges are dark red.", tail: "They do not count." })), ["US-1"]);
 });
 
+test("what the run itself writes leaves a story's clarity check done: its links to the track's Operations and Tables docs, which the docs agent writes back to, and the decisions by agent; a human's decision and a change to another linked node still make it pending", (t) => {
+  const node = (id, text) => `<p data-omni-id="${id}" data-rev="1">${text}</p>`;
+  const docs = { "doc-spec": node("s1", "Badges are red."), "doc-ops": node("o1", "GET /badges"), "doc-tables": node("t1", "badges(id)") };
+  const docList = [{ id: "doc-spec", title: "Spec", pillar: "spec" }, { id: "doc-ops", title: "Operations", pillar: "architecture" }, { id: "doc-tables", title: "Tables", pillar: "db" }];
+  const links = [{ doc_id: "doc-spec", node_id: "s1", label: "spec" }, { doc_id: "doc-ops", node_id: "o1", label: "operation" }, { doc_id: "doc-tables", node_id: "t1", label: "table" }];
+  const dirs = scratch(t, [story("US-1", { text: "Show a badge.", links })], [], { docs, docList });
+  const { run, how } = start(dirs);
+  const pendingAfter = (change) => {
+    step(dirs, run, "clarity-record", { key: "US-1" });
+    dirs.edit(change);
+    return step(dirs, run, "clarity-pending").keys;
+  };
+  const us1 = (change) => (state) => change(state.stories.find((s) => s.key === "US-1"));
+
+  assert.deepEqual(how, { operations: "doc-ops", tables: "doc-tables" });
+  assert.deepEqual(pendingAfter((state) => { state.docs["doc-ops"] = node("o1", "GET /badges: {id, colour}"); }), []);
+  assert.deepEqual(pendingAfter((state) => { state.docs["doc-tables"] = node("t1", "badges(id, colour)"); }), []);
+  assert.deepEqual(pendingAfter(us1((s) => { s.decisions.push({ question: "Which helper?", choice: "badge_colour()", by: "agent" }); })), []);
+  assert.deepEqual(pendingAfter(us1((s) => { s.decisions.push({ question: "Which red?", choice: "#c00", by: "human" }); })), ["US-1"]);
+  assert.deepEqual(pendingAfter((state) => { state.docs["doc-spec"] = node("s1", "Badges are dark red."); }), ["US-1"]);
+});
+
 // ---- the run's thread, its checks and its timings -------------------------------------
 
-test("start opens the run's thread on the track, named Run <run> as omni-deliver.js names it, returns it, and keeps it in run.json with the run's start, tip and checks", (t) => {
+test("start opens the run's thread on the track, named Run <run> as omni-deliver.js names it, returns it, and keeps it in run.json with the run's start, tip, checks and the track's how", (t) => {
   const dirs = scratch(t);
 
   const body = start(dirs);
@@ -2267,7 +2331,7 @@ test("start opens the run's thread on the track, named Run <run> as omni-deliver
   assert.deepEqual(dirs.state().threads.map((th) => [th.id, th.title, th.track, th.posts]), [[body.thread, `Run ${body.run}`, "board", []]]);
   const info = JSON.parse(readFileSync(runFile(dirs, body.run, "run.json"), "utf8"));
   assert.ok(Date.now() - Date.parse(info.started) < 60000);
-  assert.deepEqual({ ...info, started: null }, { run: body.run, track: "board", root: dirs.repo, thread: body.thread, started: null, tip: body.tip, checks: body.checks, landed: [] });
+  assert.deepEqual({ ...info, started: null }, { run: body.run, track: "board", root: dirs.repo, thread: body.thread, started: null, tip: body.tip, checks: body.checks, how: body.how, landed: [] });
 });
 
 test("checks-set merges checks into the run's run.json and gives all six back, stack_reset among them; an unknown check, or a command that is not a string, is refused", (t) => {
