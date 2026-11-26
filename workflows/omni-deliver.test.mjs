@@ -638,7 +638,7 @@ test("the council settles a question all three members pick the same option for 
     ...Object.fromEntries(keys.map((key) => [`clarity:${key}`, [{ testObligations: [], gaps: [gap("Which colour is the badge?", "ux")] }]])),
     ...councilOf("US-1", [quoted], [vote(1)], [vote(1)]),
     ...councilOf("US-2", [vote(2, { minor: true })], [vote(2, { minor: true })], [vote(2, { minor: true })]),
-    ...councilOf("US-3", [quoted], [vote(2)], [vote(1)]),
+    ...councilOf("US-3", [quoted], [vote(2)], [vote(2)]),
     ...councilOf("US-4", [vote(1)], [vote(2)], [vote(0)]),
     ...councilOf("US-5", [vote(1)], [vote(1)], [vote(1, { minor: true })]),
   };
@@ -665,9 +665,9 @@ Options:
 The council: it did not settle this, in one round with each member on its own:
 - The spec docs and decisions: option 1, Red; evidence: "Badges are red" (doc doc-spec node n1); minor: no
 - The code: option 2, Blue; evidence: no evidence; minor: no
-- What the user would expect: option 1, Red; evidence: no evidence; minor: no
+- What the user would expect: option 2, Blue; evidence: no evidence; minor: no
 
-Recommendation: Red (the council's majority)
+Recommendation: Blue (the council's majority)
 
 Why: "warning colour"
 `);
@@ -677,7 +677,7 @@ Why: "warning colour"
   assert.deepEqual(result.council, { settled: 2, majority: 0, asked: 3 });
 });
 
-test("the council settles a question two of the three members pick the same option for when each of the two quotes its source, as an agent decision that says 2 of 3 and names the third member's pick, and counts it as settled by a majority", { timeout: 60000 }, async (t) => {
+test("the council settles a question two of the three members pick the same option for when the two quote their sources, as an agent decision that says 2 of 3 and names the third member's pick, and counts it as settled by a majority", { timeout: 60000 }, async (t) => {
   const keys = ["US-1", "US-2", "US-3"];
   const dirs = scratch(t, [...keys.map((key) => story(key, { blocked_by: ["US-9"] })), blocker()]);
   const spec = vote(1, { quote: "Badges are red", source: "doc doc-spec node n1" });
@@ -701,11 +701,26 @@ test("the council settles a question two of the three members pick the same opti
   assert.deepEqual(result.council, { settled: 3, majority: 3, asked: 0 });
 });
 
-test("a question two members pick the same option for, but only one of them with a quote, goes to the human, with the majority's pick as the recommendation, and counts as asked, not settled by a majority", { timeout: 60000 }, async (t) => {
+test("a question two members pick the same option for, only one of them with a quote, is settled as an agent decision that says 2 of 3, quotes that one and names the third member's pick", { timeout: 60000 }, async (t) => {
   const dirs = scratch(t, [story("US-1", { blocked_by: ["US-9"] }), blocker()]);
   const roles = {
     "clarity:US-1": [{ testObligations: [], gaps: [gap("Which colour is the badge?", "ux")] }],
     ...councilOf("US-1", [vote(1, { quote: "Badges are red", source: "doc doc-spec node n1" })], [vote(1, { quote: "", source: "src/badge.rs:4" })], [vote(2, { quote: "Blue is calm", source: "doc doc-ux node n2" })]),
+  };
+
+  const { result, error } = await deliver(dirs, {}, roles);
+
+  assert.equal(error, null);
+  assert.deepEqual([dirs.story("US-1").decisions, dirs.story("US-1").blocked], [[{ question: "Which colour is the badge?", choice: 'Red (council, 2 of 3: "Badges are red" (doc doc-spec node n1); dissent: What the user would expect: option 2, Blue)', by: "agent" }], false]);
+  assert.deepEqual(questions(dirs), []);
+  assert.deepEqual(result.council, { settled: 1, majority: 1, asked: 0 });
+});
+
+test("a question two members pick the same option for, neither of them with a quote, goes to the human, with the majority's pick as the recommendation, and counts as asked, not settled by a majority", { timeout: 60000 }, async (t) => {
+  const dirs = scratch(t, [story("US-1", { blocked_by: ["US-9"] }), blocker()]);
+  const roles = {
+    "clarity:US-1": [{ testObligations: [], gaps: [gap("Which colour is the badge?", "ux")] }],
+    ...councilOf("US-1", [vote(1, { quote: "", source: "" })], [vote(1, { quote: "", source: "src/badge.rs:4" })], [vote(2, { quote: "Blue is calm", source: "doc doc-ux node n2" })]),
   };
 
   const { result, error } = await deliver(dirs, {}, roles);
@@ -716,7 +731,6 @@ test("a question two members pick the same option for, but only one of them with
   assert.match(thread.posts[0].body, /\n- The code: option 1, Red; evidence: no evidence; minor: no\n[\s\S]*\nRecommendation: Red \(the council's majority\)\n/);
   assert.deepEqual(result.council, { settled: 0, majority: 0, asked: 1 });
 });
-
 test("a question each member picks a different option for goes to the human, though every member quotes its source, and counts as asked, not settled by a majority", { timeout: 60000 }, async (t) => {
   const dirs = scratch(t, [story("US-1", { blocked_by: ["US-9"] }), blocker()]);
   const roles = {
@@ -1288,7 +1302,7 @@ test("no payload carries an agent's long text: whatever clarity, the council, th
   const member = (reading) => (call) => {
     const q = questionIn(call.prompt);
     if (q.startsWith("settled")) return vote(1, { quote: long(`settled-${reading}-quote`), source: long("settled-source") });
-    if (q.startsWith("split")) return vote(reading === "code" ? 2 : 1, { quote: reading === "user" ? "" : long(`split-${reading}-quote`), source: reading === "user" ? "" : "doc d1 node n1", why: long(`split-${reading}-why`) });
+    if (q.startsWith("split")) return vote(reading === "code" ? 2 : 1, { quote: reading === "code" ? long(`split-${reading}-quote`) : "", source: reading === "code" ? "doc d1 node n1" : "", why: long(`split-${reading}-why`) });
     if (q.startsWith("impl")) return vote(1, { quote: long(`impl-${reading}-quote`), source: "src/badge.rs:1" });
     return vote(0);
   };
@@ -1510,7 +1524,7 @@ test("in a track with a behaviour tree, a question of clarity, an implementer or
   const dirs = scratch(t, ["US-1", "US-2", "US-3", "US-4"].map((key) => story(key)), [], tree());
   const roles = {
     "clarity:US-1": [{ testObligations: [], gaps: [gap("Which colour is the badge?", "ux", { node: "n1" })] }],
-    ...councilOf("US-1", [vote(1, { quote: "Badges are red", source: "doc doc-spec node n1" })], [vote(2)], [vote(1)]),
+    ...councilOf("US-1", [vote(1)], [vote(2, { quote: "const BADGE = BLUE", source: "src/badge.rs:4" })], [vote(1)]),
     "impl:US-2": [{ status: "needs_decision", summary: "Stopped.", question: "Which red?", options: ["#c00", "#f00"], recommendation: "#f00", node: "n2" }],
     ...councilOf("US-2", [vote(1)], [vote(2)], [vote(0)]),
     "review:US-3": [{ verdict: "needs_decision", criteria: [], defects: [], question: "Should the badge blink?", options: ["Yes", "No"], recommendation: "No", node: "n1" }],

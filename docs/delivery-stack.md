@@ -215,10 +215,10 @@ which git ignores.
   the code, or what the user would expect. When all three pick the same
   option, and a member quotes its source or all three call the gap minor, the
   answer becomes an agent decision and the story goes on. So it does when two
-  of the three pick the same option and each of the two quotes its source:
+  of the three pick the same option and one of the two quotes its source:
   the decision then says it was 2 of 3 and names the third member's pick, so
   the human can see the split. Otherwise, with no majority or a majority
-  without a quote from each of its two, the question goes to the human on a
+  without a quote, the question goes to the human on a
   node of the feature's behaviour tree, with each member's pick and evidence
   and a recommendation, and that task waits for the answer (see Questions).
 - **Deliver,** in the three stages below.
