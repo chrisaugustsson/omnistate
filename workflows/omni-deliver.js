@@ -1,7 +1,7 @@
 export const meta = {
   name: 'omni-deliver',
   description: 'Delivers a track\'s tasks from the OmniState board: in a setup run, the task "Set up the project" first and alone, straight in the folder; clarity checks with a council in front of every question for the human, which goes on a node of the behaviour tree; implement and review in task worktrees, at most `implementers` tasks implementing and `reviewers` in review at once; then a lane that tests one task at a time in a worktree of its own, compares the built screen with the design boards the task links, and lands it on deliver/<track slug>, its regression tests and its write-back to Operations and Tables done once it has landed, outside the lane; a task that fails 3 tries is parked for the next run. A run also builds the tasks on other parts\' tracks that its tasks wait on, each in its part\'s repository, first. The run ends with deliver/<track slug> pushed and one pull request per repository, opened or updated, whose text is the report, which the Run thread gets too. Every git, omni and gh command runs in the host helper, reached through courier agents',
-  whenToUse: 'Started by the human, never by another skill or workflow. Run it with the Workflow tool, as the workflow omni-deliver with args {track: "<name>"} (optional: implementers (3), reviewers (3), storyLimit, force, clarity, checks, models, agentTypes, helper), from a session in the main worktree of a folder linked to the track\'s project (omni link, or OMNI_PROJECT). The run may start in a folder without a git repository when the track has the task "Set up the project": while that task is not done, the run builds it first and alone, straight in the folder, and the other tasks the normal way once it has landed; a folder without a repository and no such task is refused, with the reason. That session needs the stories folder beside the folder, <folder>-stories, among its working directories, and the host helper at ~/.claude/omni/deliver-step.mjs, as make install-agent-tools links it; args.helper names another path. One run per folder: the helper\'s .omni/run.lock refuses a second live run, and force takes over a lock whose run the human knows is dead. args.clarity false skips the clarity phase: no clarity check runs in that run, the tasks go straight to delivery, and the report\'s notes say that clarity was skipped. args.checks ({fast, stack_up, stack, stack_reset, seed, lint}) sets checks on top of omni checks; every check command runs with OMNI_STORY and OMNI_RUN in its environment. args.models overrides the model of a role (clarity, council, impl, implRetry, review, verify, tests, final, docs, courier), and args.agentTypes the agent type of a role: by default each role runs as omni-<role> (omni-impl for implRetry too), an agent type that lists only the tools the role needs, as make install-agent-tools links them into ~/.claude/agents/; a role whose type is not installed runs without it, which the log and the report\'s notes say once per type. Tasks land on deliver/<track slug>, never on the checkout\'s branch. A task of the track that waits on a task of another part\'s track gets that task built in the same run, in that part\'s repository (its folder linked with omni link <project> --part <part>=<path>), on deliver/<slug of the started track> there, and one pull request per repository; a part with no folder linked stops the start with that command. A question the council does not settle goes on a node of the track\'s behaviour tree, with a recommendation, and blocks only its own task; the run does not wait for the answer, and the next run takes the task up once every question of it is answered, with a new round of tries. A track without a behaviour tree gets a thread for such a question instead. A task that links a design board is built to it, and its verifier compares the built screen with each board: any difference sends the task back and uses a try. A verifier that could not exercise its task for a cause outside the task\'s code, such as a browser session that is gone or a stack that does not serve an API the task needs, says so with blocked and the reason: the task goes back to reviewed with no try used and no finding, the lane goes on with the next task, and the report names the task and the reason; a second task blocked so stops the lane for the rest of the run. A task is parked after 3 failed tries: back in the backlog, not blocked, its findings open, its worktree removed but its branch story/<key> kept, and no thread; the next run tries it again, on that branch, its implementer told to continue from the commits there. A run takes a new task only while its agent calls leave room under 900 for the tasks in flight, at 90 each, the clarity checks in flight, at 20 each, the landed tasks\' tests in flight, at 30 each, and their write-backs in flight, at 5 each, and stops a task at 960, released with no try used; the next run carries on. An agent that returns nothing is asked again after 30 s and after 2 minutes, with no try used; agents that return nothing for 3 tasks in a row stop new claims. A task whose delivery stops on an error is released; when the same error stops a second task, the run takes no new task. A failed check that fails again on deliver/<slug> without the task, after stack_reset for a stack check, stops the lane for the rest of the run, and the task goes back to reviewed with no try used. None of this opens a thread: each is a line in the report. A task lands once its verifier has passed, and its regression tests are written after that, by one author at a time, in the task\'s worktree: tests whose author cannot get them to land are dropped, as are tests that find a defect, which uses no try since the task has landed, and the report notes each. In a track with an Operations or a Tables doc, a docs agent writes what each landed task changed into them. The run ends, once every clarity check, every task\'s tests and every write-back have ended, with the journeys check of the tasks it landed and finish, after an error too: finish pushes deliver/<slug> and opens or updates one pull request with gh, into the branch the checkout had checked out, with the report as its text, and merges nothing. Where no pull request can be opened (no branch checked out, no remote, the base branch not on the remote, gh missing or unable to list pull requests there, nothing on deliver/<slug> that the base lacks), nothing is pushed and the report\'s second line says why and names the branch. finish then posts the report on the Run thread and gives the lock up.',
+  whenToUse: 'Started by the human, never by another skill or workflow. Run it with the Workflow tool, as the workflow omni-deliver with args {track: "<name>"} (optional: implementers (3), reviewers (3), storyLimit, force, clarity, tests, checks, models, agentTypes, helper), from a session in the main worktree of a folder linked to the track\'s project (omni link, or OMNI_PROJECT). The run may start in a folder without a git repository when the track has the task "Set up the project": while that task is not done, the run builds it first and alone, straight in the folder, and the other tasks the normal way once it has landed; a folder without a repository and no such task is refused, with the reason. That session needs the stories folder beside the folder, <folder>-stories, among its working directories, and the host helper at ~/.claude/omni/deliver-step.mjs, as make install-agent-tools links it; args.helper names another path. One run per folder: the helper\'s .omni/run.lock refuses a second live run, and force takes over a lock whose run the human knows is dead. args.clarity false skips the clarity phase: no clarity check runs in that run, the tasks go straight to delivery, and the report\'s notes say that clarity was skipped. args.tests says when regression tests are written: end, the default, once for the whole track, at the end of the first run after which no task of the track is open; now, that step at the end of this run, whatever is still open; task, after each task lands; off, none in this run. In every mode each task is tried by hand before it lands. args.checks ({fast, stack_up, stack, stack_reset, seed, lint}) sets checks on top of omni checks; every check command runs with OMNI_STORY and OMNI_RUN in its environment. args.models overrides the model of a role (clarity, council, impl, implRetry, review, verify, tests, final, docs, courier), and args.agentTypes the agent type of a role: by default each role runs as omni-<role> (omni-impl for implRetry too), an agent type that lists only the tools the role needs, as make install-agent-tools links them into ~/.claude/agents/; a role whose type is not installed runs without it, which the log and the report\'s notes say once per type. Tasks land on deliver/<track slug>, never on the checkout\'s branch. A task of the track that waits on a task of another part\'s track gets that task built in the same run, in that part\'s repository (its folder linked with omni link <project> --part <part>=<path>), on deliver/<slug of the started track> there, and one pull request per repository; a part with no folder linked stops the start with that command. A question the council does not settle goes on a node of the track\'s behaviour tree, with a recommendation, and blocks only its own task; the run does not wait for the answer, and the next run takes the task up once every question of it is answered, with a new round of tries. A track without a behaviour tree gets a thread for such a question instead. A task that links a design board is built to it, and its verifier compares the built screen with each board: any difference sends the task back and uses a try. A verifier that could not exercise its task for a cause outside the task\'s code, such as a browser session that is gone or a stack that does not serve an API the task needs, says so with blocked and the reason: the task goes back to reviewed with no try used and no finding, the lane goes on with the next task, and the report names the task and the reason; a second task blocked so stops the lane for the rest of the run. A task is parked after 3 failed tries: back in the backlog, not blocked, its findings open, its worktree removed but its branch story/<key> kept, and no thread; the next run tries it again, on that branch, its implementer told to continue from the commits there. A run takes a new task only while its agent calls leave room under 900 for the tasks in flight, at 90 each, the clarity checks in flight, at 20 each, the landed tasks\' tests in flight, at 30 each, and their write-backs in flight, at 5 each, and stops a task at 960, released with no try used; the next run carries on. An agent that returns nothing is asked again after 30 s and after 2 minutes, with no try used; agents that return nothing for 3 tasks in a row stop new claims. A task whose delivery stops on an error is released; when the same error stops a second task, the run takes no new task. A failed check that fails again on deliver/<slug> without the task, after stack_reset for a stack check, stops the lane for the rest of the run, and the task goes back to reviewed with no try used. None of this opens a thread: each is a line in the report. A task lands once its verifier has passed. With args.tests end or now, the track\'s regression tests are written once, by one author, in the lane worktree, after every task, write-back and clarity check of the run has ended, and land like a task; tests that do not land, or that find a defect, are dropped, and the report notes why. With args.tests task, its regression tests are written after it lands, by one author at a time, in the task\'s worktree: tests whose author cannot get them to land are dropped, as are tests that find a defect, which uses no try since the task has landed, and the report notes each. In a track with an Operations or a Tables doc, a docs agent writes what each landed task changed into them. The run ends, once every clarity check, every task\'s tests, every write-back and the track\'s tests have ended, with the journeys check of the tasks it landed and finish, after an error too: finish pushes deliver/<slug> and opens or updates one pull request with gh, into the branch the checkout had checked out, with the report as its text, and merges nothing. Where no pull request can be opened (no branch checked out, no remote, the base branch not on the remote, gh missing or unable to list pull requests there, nothing on deliver/<slug> that the base lacks), nothing is pushed and the report\'s second line says why and names the branch. finish then posts the report on the Run thread and gives the lock up.',
   phases: [
     { title: 'Start', detail: 'the helper takes the lock, opens the Run thread, reconciles claims and the lane worktree, sets deliver/<slug>, at HEAD again when its pull request was merged at its tip, and reads the checks; in a setup run it does nothing with git, which repo-open does once the setup task has landed' },
     { title: 'Unblock', detail: 'a blocked task whose questions on the behaviour tree are all answered, and whose threads all have a conclusion, gets each answer as a decision, its open findings resolved, and is unblocked, with a new round of tries; then retry-pass takes up each task parked after 3 tries: its open findings are resolved, and its tries count from 0' },
@@ -9,7 +9,7 @@ export const meta = {
     { title: 'Clarity', detail: 'none with args.clarity false, which the report\'s notes say; else beside the delivery, which takes the tasks in the board\'s order and waits for the check of the next one, not for the checks of those after it: one check per backlog task whose text, criteria, linked nodes or decisions changed, leaving out what the run itself writes, the links to the track\'s Operations and Tables docs and the decisions by agent, so that a human\'s decision starts a check and the run\'s own writes do not: a criterion that names a test becomes a test obligation, and one that asks for the write-back to Operations and Tables a write-back obligation, and once a task is checked its obligations come from these decisions alone; a minor gap takes its recommendation, the 3 blocking gaps of most impact go to the council and the rest take their recommendation, deferred by the cap; the council settles a question when all three members pick the same option and one quotes its source, or all three call the gap minor, or two pick the same option and one of the two quotes its source, a decision that then says 2 of 3 and names the pick of the third; what it cannot settle becomes a question on a node of the behaviour tree, with a recommendation, that blocks the task (a thread, in a track without a tree)' },
     { title: 'Deliver', detail: 'at most `implementers` tasks implementing at once, each slot free again once its task is implemented: claim, after which the board is listed for the next task, worktree, implementer (on implRetry from try 2, reading every finding by try from the board, as every agent reads its task itself, and building to the design boards the task links), files; then at most `reviewers` in review, with a verdict per criterion and every defect, from which the script decides, never judging a test obligation or the write-back; a failed review, or a failure in the lane, sends the task back for the next try, held where it failed until an implementer slot is free, ahead of new claims, then moved to the backlog and claimed in one step; after 3 failed tries the task is parked: in the backlog, not blocked, its findings open, its worktree removed and its branch story/<key> kept, no thread, and the next round\'s worktree is made on that branch again, once what an older run left registered of it is pruned or moved into place, its first implementer told to continue from the commits there; a worktree an implementer left on another branch goes back on story/<key> when it is clean, and the next implementer is told which commits to bring over; a question goes to the council first, and one it does not settle goes on a node of the behaviour tree and blocks only its own task' },
     { title: 'Lane', detail: 'one task at a time in the lane worktree <stories dir>/_lane: lane-prepare rebases story/<key> onto deliver/<slug> and checks it out, detached (a conflict or a missing worktree sends the task back with no try used, but from the third conflict of a task in a run; uncommitted changes, a rebase left in progress, an index.lock or another branch use one; trouble that is not the task\'s stops the lane); fast, stack_up and stack run there as jobs, the run\'s first stack_up after stack_reset, for what a stopped run left on the stack, and a failed one runs again on the base, after stack_reset for a stack check, where failing too stops the lane and passing uses a try; a verifier runs every criterion but the test obligations and the write-back, and compares the built screen with each design board the task links, the images design-export wrote once per run beside the boards\' tags: a part missing or extra, another order or place, other text, a missing state, a colour or a type style that is not the board\'s, but not size or position; any criterion not met or difference from a board is a finding and uses a try, but a verifier that returns blocked, for it could not open or exercise the screen or the API the criteria need for a cause outside the task\'s diff, judges nothing: the task goes back to reviewed with no try used and no finding, the lane goes on, the report\'s notes name the task and the reason, and a second task blocked so stops the lane for the rest of the run; lane-clean throws away what it left uncommitted, and lane-land moves deliver/<slug> by a compare-and-swap, makes the task done and keeps its worktree for its test author, after which a docs agent writes the task\'s changes into Operations and Tables, one write-back at a time, outside the lane; after a failure the lane goes back to the tip, and the stack, when it holds the task\'s build, is reset with stack_reset and rebuilt there' },
-    { title: 'Tests', detail: 'a landed task\'s regression tests, outside the lane\'s lock, one author at a time: tests-prepare brings the task\'s worktree to the tip of deliver/<slug>, the author writes and commits there, never using the stack, and its questions go to the council; then a short turn in the lane, where lane-prepare rebases story/<key> onto the tip, the author\'s check runs as a job, with no fast, stack_up or stack check, and lane-land lands the tests and removes the worktree; a turn that fails, on a rebase conflict, a red check or a refused landing, gets the author once more, and a second failure drops the tests, as does a defect, which uses no try since the task has landed, a question the council does not settle, an author that is blocked or returns nothing, a lane that has stopped and the hard cap: the report notes each task that landed without regression tests' },
+    { title: 'Tests', detail: 'with args.tests end, the default: none per task; once the run has ended its tasks, write-backs and clarity checks and tests-due finds no task of the track open (with now, whatever is open) and deliver/<slug> moved since the track\'s tests last landed, one author writes them for the whole track in the lane worktree, idle at the tip, and commits there; lane-clean, its check as a job, lane-clean and tests-land, which lands them by the compare-and-swap and records where they are up to; a red check or a refused landing gets the author once more, and a second failure, a defect, a question or an author that is blocked or returns nothing drops them, with a note; with off, none. With task: a landed task\'s regression tests, outside the lane\'s lock, one author at a time: tests-prepare brings the task\'s worktree to the tip of deliver/<slug>, the author writes and commits there, never using the stack, and its questions go to the council; then a short turn in the lane, where lane-prepare rebases story/<key> onto the tip, the author\'s check runs as a job, with no fast, stack_up or stack check, and lane-land lands the tests and removes the worktree; a turn that fails, on a rebase conflict, a red check or a refused landing, gets the author once more, and a second failure drops the tests, as does a defect, which uses no try since the task has landed, a question the council does not settle, an author that is blocked or returns nothing, a lane that has stopped and the hard cap: the report notes each task that landed without regression tests' },
     { title: 'Report', detail: 'once every clarity check, every task\'s tests and every write-back have ended, the journeys check of the tasks landed, which runs no check and is told the lane\'s last one; then finish pushes deliver/<slug> and opens or updates one pull request with gh into the branch the checkout had checked out, with the report as its text, merging nothing, or says in the report\'s second line why there is none; posts the report, with the pull request\'s address, on the Run thread: the tasks built, waiting on a question, failed (parked after 3 tries, with the last try\'s findings), waiting for another task and not started, the boards not compared, the pending human checks, the council\'s counts, with how many it settled by a majority of 2, the notes, the journeys and the timings; and gives the lock up' },
   ],
 }
@@ -37,6 +37,13 @@ const storyLimit = Number.isInteger(A.storyLimit) && A.storyLimit > 0 ? A.storyL
 // clarity false: no clarity check runs in this run, and the tasks go straight
 // to delivery.
 const skipClarity = A.clarity === false
+// When regression tests are written. end, the default: once, for the whole
+// track, at the end of the first run after which no task of the track is
+// open. now: that step at the end of this run, whatever is still open. task:
+// after each task lands, by a test author of its own. off: none in this run.
+// In every mode the verifier tries each task by hand before it lands.
+const TESTS_MODES = ['end', 'now', 'task', 'off']
+const testsMode = TESTS_MODES.includes(A.tests) ? A.tests : 'end'
 // Where make install-agent-tools links the helper. The script cannot read
 // HOME; the courier's shell expands the ~.
 const HELPER = typeof A.helper === 'string' && A.helper ? A.helper : '~/.claude/omni/deliver-step.mjs'
@@ -1038,6 +1045,9 @@ Return raw structured data only.`
 // The policy carries the rules of the writing-tests skill itself: another
 // machine may not have the skill.
 const TEST_SKILL = '~/.claude/skills/writing-tests/SKILL.md'
+// The choice of a decision that makes a criterion a test obligation, as the
+// helper writes it (TEST_OBLIGATION there); a test checks that the two agree.
+const TEST_OBLIGATION_TEXT = 'treated as a test obligation: the lane\'s test author owns it, and the verifier skips it'
 const TEST_ASSETS = `test and spec files, test helpers, fixtures, snapshots, test-runner,
 coverage and lint configuration, and skip/only/todo markers`
 const TEST_POLICY = `
@@ -2309,11 +2319,11 @@ const laneStory = async (key) => {
     // for what the verifier left, and lane-land, in one call. A lane that
     // lane-land refuses for its state, such as a branch an agent checked out
     // there, goes back to the candidate, and the story lands from that.
-    let [cleaned, landed] = await steps([['lane-clean', {}], ['lane-land', { key, base, keep: true }]], { key })
+    let [cleaned, landed] = await steps([['lane-clean', {}], ['lane-land', { key, base, keep: testsMode === 'task' }]], { key })
     if (cleaned.count) log(`${key}: lane-clean threw away ${cleaned.count} file${cleaned.count === 1 ? '' : 's'} the verifier left uncommitted: ${cleaned.discarded.join(', ')}`)
     if (!landed.landed && landed.inLane) {
       log(`${key}: lane-land refused the lane as the verifier left it: ${landed.reason}; the lane goes back to the story as it was checked`)
-      ;[, landed] = await steps([['lane-candidate', { candidate: prep.candidate }], ['lane-land', { key, base, keep: true }]], { key })
+      ;[, landed] = await steps([['lane-candidate', { candidate: prep.candidate }], ['lane-land', { key, base, keep: testsMode === 'task' }]], { key })
     }
     if (!landed.landed) return fail([{ text: `It did not land: ${landed.reason}`, files: [] }], `its landing: ${landed.reason}`)
     // tip is the start repository's: a landing in another moves that
@@ -2322,9 +2332,9 @@ const laneStory = async (key) => {
     log(`${key}: landed on ${branch}${where} at ${landed.final.slice(0, 7)}`)
     const missed = uncomparedOf(ctx, v)
     if (missed) uncompared.push({ key, ...missed })
-    // Its tests are written from here on, outside the lane's lock: the story
-    // is done, and the lane is free for the next one.
-    queueTests(key, { base, final: landed.final, confirmed: range(ctx.criteria).filter((i) => !owed.has(i)) })
+    // With args.tests task, its tests are written from here on, outside the
+    // lane's lock: the story is done, and the lane is free for the next one.
+    if (testsMode === 'task') queueTests(key, { base, final: landed.final, confirmed: range(ctx.criteria).filter((i) => !owed.has(i)) })
     if (how.operations || how.tables) queueDocs(key, ctx, base, landed.final)
     return { key, outcome: 'done' }
   } catch (e) {
@@ -2498,6 +2508,119 @@ const queueTests = (key, story) => {
     .then((o) => { testsOutcomes.push(o) })
     .finally(() => testsRuns.delete(run))
   testsRuns.add(run)
+}
+
+// ---- 6b. the track's tests -----------------------------------------------------
+// With args.tests end, the default, or now, the regression tests are written
+// once for the whole track, by one author, after every task, write-back and
+// clarity check of the run has ended: with end only when tests-due finds no
+// task of the track open, with now whatever is open. The lane is idle then and
+// at the tip, so the author works there and commits on its detached HEAD;
+// lane-clean throws away what it left uncommitted, such as a mutant, the
+// author's check runs as a job, and tests-land lands the commits by the
+// compare-and-swap and records where the track's tests are up to, so that a
+// later run writes them only for what landed after. A red check or a refused
+// landing gets the author once more, with the reason; a second failure, a
+// defect, a question, a blocked author and one that returns nothing drop the
+// tests: the lane goes back to the tip and the report's notes say why. The
+// tasks are done whatever happens here. A run whose lane stopped writes none.
+let trackTestsOutcome = null
+const TRACK_KEY = 'track-tests'
+const trackAuthorPrompt = (due, base, task, file, u = unitOf(null)) => `You write the lasting regression tests for the track "${u.track}", once, for all of its tasks that have landed, with a fresh context.
+
+## Your worktree
+${laneDir}, the lane worktree, detached at ${base.slice(0, 7)}, the tip of ${u.branch}, where every task below has landed: the lane ran its checks on each, and a verifier confirmed each against its criteria by hand. Work only there: cd into it first, and run every command there. Commit your tests there, on the detached HEAD, and create, switch or check out no branch: the workflow lands your commits on ${u.branch}. You own tests; you never change production code.
+
+## The track
+What the track changed is \`git diff ${due.from || base}..${base}\`${due.from ? '' : ' (no earlier commit is known: read the log of the branch to find where the track starts)'}. Its tasks that are done: ${due.done.join(', ')}. Read each with \`${omniAs('tests', null)} story read <key> --json\`: its title and text, its criteria (numbered from 0), its decisions (settled: test against them as if the spec said so) and its links. A decision whose choice reads "${TEST_OBLIGATION_TEXT}" names a criterion that is a test obligation: the verifier skipped it, and it is yours. Ignore the findings: they say what earlier attempts got wrong, not what a task requires. A task's criterion that a later task changed is settled by the later task: test what the code must do now.
+${BOARD}
+${CONVENTIONS}${TEST_POLICY}
+- Here the spec is every task above, and the tests cover the track as a whole: pick the few tests that would catch the track breaking later, across its tasks, never one test per task or per criterion. A behaviour several tasks touch is tested once.
+
+## Rules
+- Record \`git rev-parse HEAD\` first. You may change only ${TEST_ASSETS}.
+- ORACLE FIRST: write the oracle table from the tasks BEFORE you open any production file or run the code. Return it in oracle. Every expected value in your tests comes from a row. If the code disagrees with a row and a task clearly supports the row, that is a defect (status found_defect, with every failing test in defects, not only the first). A row the tasks do not settle gets no test: put it in notAdmitted, with "not settled" as what catches it. Never return needs_decision.
+- INVENTORY, before writing any test: search by the names in the diff and the tasks' files, and run the existing tests you find. Record each in existingCoverage, and for each new test the closest existing ones in overlapCheck.
+- PROVE IT GOES RED for every new test: record in sensitivity each mutant you applied, that the new test went red, and which existing tests you ran against it that stayed green. Production files must be unchanged when you finish (git status shows no production changes).
+- A test that only searches a source file's text for a string pins how the code is written, not what it does: write one only when no seam can run the behaviour, and say so in its risk.
+- Never start the stack or run the stack tests${u.checks.stack ? ` (\`${u.checks.stack}\`)` : ''}, and never run \`docker compose up\` or \`docker compose run\`. A risk that only a test against the stack would catch gets no test from you: list it in notAdmitted, with "needs the stack" as what catches it.
+- Before you commit, run the test files you touched and the typecheck of their package, not the full suite: the workflow runs the command you return in check once more before it lands your tests. Leave the working tree clean: no mutant left in a production file, no uncommitted test file. Commit only test files, in one or a few commits: "test: <summary>". If you add nothing, commit nothing and return an empty commit and an empty check.
+- If you genuinely cannot continue, status blocked with the reason in blockers.
+
+${resultFile(file)}
+## Your task now
+${task}
+Return raw structured data only.`
+const WRITE_TRACK_TESTS = 'Write the track\'s regression tests by the policy above, commit them, and return the result.'
+const fixTrackTests = (why, u = unitOf(null)) => `An earlier session committed tests in the lane worktree, and they did not land on ${u.branch}: ${why}.
+Every task has landed. Fix the tests, never the production code, so that they land: for a check that failed, read the end of its output and make the check pass. Commit the fix on the same detached HEAD, and return the result with the check.`
+const trackTests = async () => {
+  if (laneStopped) {
+    notes.push('The track\'s regression tests were not written: the lane stopped earlier in this run.')
+    return { outcome: 'dropped', detail: 'the lane stopped earlier in this run' }
+  }
+  const due = await step('tests-due', testsMode === 'now' ? { now: true } : {})
+  if (!due.due) {
+    notes.push(`The track's regression tests were not written in this run: ${due.why}${testsMode === 'end' && due.open.length ? '; they are written at the end of the first run after which none is open, or of a run with args.tests now' : ''}.`)
+    log(`The track's tests are not due: ${due.why}`)
+    return { outcome: 'not_due', detail: due.why }
+  }
+  enter(TESTS)
+  const { tip: base } = await step('lane-reset', {}, { key: TRACK_KEY })
+  const drop = async (why) => {
+    try {
+      await step('lane-reset', {}, { key: TRACK_KEY, past: true })
+    } catch (e) {
+      log(`The lane could not be put back at the tip after the track's tests: ${(e && e.message) || e}`)
+    }
+    notes.push(words('The track\'s regression tests were not written: ', why && why[WORDS] ? why[WORDS] : why, /[.!?]$/.test(plainOf(why).trim()) ? '' : '.'))
+    log(`The track's tests are dropped: ${plainOf(why)}`)
+    return { outcome: 'dropped', detail: plainOf(why) }
+  }
+  const author = async (task) => {
+    const r = await persist(TRACK_KEY, 'the test author', () => act('tests', (file) => trackAuthorPrompt(due, base, task, file), { label: 'tests:track', phase: TESTS, schema: TESTS_SCHEMA }))
+    if (!r) return { drop: `the test author returned nothing, ${AGAIN_AFTER.length + 1} times` }
+    if (r.status === 'found_defect') {
+      const found = Array.isArray(r.defects) && r.defects.length ? r.defects.map((_, i) => i) : [null]
+      const d = (i, name, none) => (i === null ? none : part(r, ['defects', i, name], none))
+      const each = found.flatMap((i, n) => [n ? '; the test ' : 'the test ', d(i, 'test', '(unnamed)'), ', observed: ', d(i, 'observed', '(not given)'), ', expected: ', d(i, 'expected', '(not given)')])
+      return { drop: words(`they found ${found.length === 1 ? 'a defect' : `${found.length} defects`} in the track: `, each) }
+    }
+    if (r.status === 'needs_decision') return { drop: words('the test author asked a question: ', part(r, ['question'], 'no question given')) }
+    if (r.status !== 'done') return { drop: words('the test author is blocked: ', part(r, ['blockers'], String(r.status))) }
+    return { tests: r }
+  }
+  // The tests' landing: lane-clean, the author's check as a job, lane-clean
+  // again for what the check left, and tests-land. Gives landed, nothing, or
+  // failed with why and the check.
+  const land = async (tests, before) => {
+    await step('lane-clean', {}, { key: TRACK_KEY })
+    const check = String(tests.check || before).trim()
+    const run = check ? await job(TRACK_KEY, 'tests', check) : null
+    if (run && !run.ok) return { failed: `their check \`${check}\` ${ended(run)}`, check }
+    const [, landing] = await steps([['lane-clean', {}], ['tests-land', { base }]], { key: TRACK_KEY })
+    if (landing.nothing) return { nothing: true }
+    if (!landing.landed) return { failed: `they did not land: ${landing.reason}`, check }
+    tip = landing.final
+    return { landed: true, final: landing.final }
+  }
+  let written = await author(WRITE_TRACK_TESTS)
+  if (written.drop) return drop(written.drop)
+  let turn = await land(written.tests, '')
+  if (turn.failed) {
+    log(`The track's tests did not land: ${turn.failed}; the author is asked once more`)
+    written = await author(fixTrackTests(turn.failed))
+    if (written.drop) return drop(written.drop)
+    const again = await land(written.tests, turn.check || '')
+    turn = again.failed ? { failed: `${again.failed}, after the author was asked once more` } : again
+  }
+  if (turn.failed) return drop(turn.failed)
+  if (turn.nothing) {
+    notes.push('The track\'s test author added no test: the existing tests already catch what it ranked.')
+    return { outcome: 'none' }
+  }
+  log(`The track's regression tests landed on ${branch} at ${turn.final.slice(0, 7)}`)
+  return { outcome: 'landed', tests: (written.tests.added || []).length }
 }
 
 // ---- the write-back ------------------------------------------------------------
@@ -2704,6 +2827,8 @@ try {
     await deliverAll()
   }
   await Promise.all([...clarityRuns, ...testsRuns, ...docsRuns])
+  if (testsMode === 'end' || testsMode === 'now') trackTestsOutcome = await trackTests()
+  else if (testsMode === 'off') notes.push('No regression tests were written in this run (args.tests off).')
   enter('Report')
   journeyLines = await journeys()
   threw = false
@@ -2736,6 +2861,9 @@ return {
   outcomes,
   // How the tests of each story landed in this run ended: landed, none or dropped.
   tests: testsOutcomes,
+  // How the track's tests ended, with args.tests end or now: landed, none,
+  // not_due or dropped, with why; null in the other modes.
+  trackTests: trackTestsOutcome,
   // How the write-back of each story landed in this run ended: the docs
   // agent's status, or none.
   docs: docsOutcomes,

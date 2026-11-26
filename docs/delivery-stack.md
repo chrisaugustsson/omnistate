@@ -3,8 +3,8 @@
 A delivery run is the `omni-deliver` workflow (`workflows/omni-deliver.js`),
 which Claude Code runs with its Workflow tool. It takes a feature's stories
 from the OmniState board, implements, reviews and tests them, and lands them on
-the branch `deliver/<feature slug>`; each story's regression tests are written
-once it has landed, and its changes are written back into the feature's
+the branch `deliver/<feature slug>`; the regression tests are written once for
+the whole feature, at its end (`args.tests`, below), and each story's changes are written back into the feature's
 `Operations` and `Tables`. It also builds the tasks on other parts' tracks
 that its stories wait on, each in its part's repository (see A slice across
 parts). The run ends with that branch pushed and one pull request per
@@ -222,11 +222,14 @@ which git ignores.
   node of the feature's behaviour tree, with each member's pick and evidence
   and a recommendation, and that task waits for the answer (see Questions).
 - **Deliver,** in the three stages below.
-- **Tests.** Each story's regression tests, written once it has landed, by
-  one author at a time, beside the delivery of the stories after it (see
-  below).
-- **Report.** Once every clarity check, every story's tests and every
-  write-back have ended, a check of the user journeys across the stories
+- **Tests.** By `args.tests` (see The track's tests): with `end`, the
+  default, the feature's regression tests once, after the run's stories and
+  write-backs, when none of its stories is open; with `now`, that step at
+  the end of this run, whatever is open; with `task`, each story's tests once
+  it has landed, by one author at a time, beside the delivery of the stories
+  after it (see below); with `off`, none.
+- **Report.** Once every clarity check, every story's tests, every
+  write-back and the track's tests have ended, a check of the user journeys across the stories
   landed, then `finish`: the report, the push and the pull request (see The
   pull request). The journeys check runs none of the checks, since an agent's
   Bash call stops after 10 minutes: it is told the result of the lane's last
@@ -281,8 +284,37 @@ and testing.
      that. Once it has landed, a docs agent writes its changes into
      `Operations` and `Tables` (see The write-back).
 
-A story's **regression tests** are written once it has landed, outside the
-lane's lock: in the lane, their author took 2 to 25 minutes a story, with the
+**The track's tests** (`args.tests` `end`, the default, or `now`). Every story
+is tried by hand by its verifier before it lands, in every mode; what the mode
+decides is when the lasting tests are written. Per story, their author took 4
+to 25 minutes a story and, over 7 runs of one feature, its tests caught no
+defect that the verifiers had not found, while a test written for one story
+pinned behaviour a later story changed on purpose. So by default they are
+written once, for the whole feature:
+
+- `tests-due` says whether they are due: no story of the track is open (each
+  is done or cancelled), or `now`, and `deliver/<slug>` moved since they last
+  landed, which `refs/omni/tests/<slug>` records. A run that finds them not
+  due says why in its notes.
+- One author, on the `tests` model, works in the lane worktree, which is idle
+  and at the tip by then, and commits on its detached HEAD. It is told every
+  done story, the diff the track made since its tests last landed (else since
+  the merge-base with the checkout's branch), the test obligations by their
+  decisions, and the same regression-test policy as a story's author, with the
+  tests covering the track as a whole. It never asks a question: a row the
+  stories do not settle gets no test.
+- `lane-clean`, its check as a job in the lane, `lane-clean` again and
+  `tests-land`, which lands its commits by the compare-and-swap from the tip
+  and moves `refs/omni/tests/<slug>` to them; with no commit, nothing lands
+  and the ref moves to the tip. The report's Built list names them as the
+  track's tests.
+- A red check or a refused landing gets the author once more, with the
+  reason. A second failure, a defect, a question, a blocked author and one
+  that returns nothing drop the tests: the lane goes back to the tip, the
+  stories stay done, and the notes say why.
+
+With `args.tests` `task`, a story's **regression tests** are written once it
+has landed, outside the lane's lock: in the lane, their author took 2 to 25 minutes a story, with the
 lane and the stack held, and found no defect in 8 stories of 8. The story is
 done by then, so the stories that waited on it are picked while its tests are
 written.

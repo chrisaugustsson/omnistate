@@ -297,13 +297,15 @@ function runtime(dirs, roles, fault, concurrent, written, installed, broken) {
 }
 
 // Runs the workflow to its end under the fake runtime, with the worktree's
-// helper; gives what it returned or threw, and the runtime's record.
+// helper; gives what it returned or threw, and the runtime's record. Tests
+// are written per task unless args.tests says otherwise: most tests here
+// pin that mode, and those of the track's tests pass tests themselves.
 async function deliver(dirs, args = {}, roles = {}, { fault = () => null, source = SOURCE, concurrent = true, written = (call, r) => JSON.stringify(r), installed = null, broken = {} } = {}) {
   const rt = runtime(dirs, roles, fault, concurrent, written, installed, broken);
   let result = null;
   let error = null;
   try {
-    result = await compile(source)({ track: "board", helper, ...args }, rt.agent, rt.parallel, rt.pipeline, rt.phase, rt.log, NoDate, NoRandom);
+    result = await compile(source)({ track: "board", helper, tests: "task", ...args }, rt.agent, rt.parallel, rt.pipeline, rt.phase, rt.log, NoDate, NoRandom);
   } catch (e) {
     error = e;
   }
@@ -3454,4 +3456,107 @@ test("a run whose task waits on a task of another part's track builds that task 
   assert.deepEqual([result.pr, result.prs], ["https://example.com/pr/1", [{ root: dirs.repo, pr: "https://example.com/pr/1", why: null }, { root: dirs.svc, pr: "https://example.com/pr/2", why: null }]]);
   assert.deepEqual(JSON.parse(readFileSync(dirs.env.FAKE_GH_STATE, "utf8")).prs.map((pr) => [pr.repo, pr.head, pr.title]), [["example.com/acme/app", "deliver/board", "board"], ["example.com/acme/svc", "deliver/board", "board"]]);
   assert.deepEqual([existsSync(join(dirs.repo, ".omni", "run.lock")), existsSync(join(dirs.svc, ".omni", "run.lock"))], [false, false]);
+});
+
+test("with args.tests end, the default, no test author runs per task, and a run after which no task of the track is open writes the track's tests once: in the lane worktree at the tip, by an author on opus in the phase Tests told of every done task; its check runs as a job in the lane, they land on deliver/<slug> after the tasks, the report names them, and a later run with nothing new writes none", { timeout: 180000 }, async (t) => {
+  const dirs = scratch(t, [story("US-1"), story("US-2")]);
+  const lane = laneOf(dirs);
+  const check = "test -f track.test";
+  const seen = {};
+  const roles = {
+    "tests:track": [async (call, serial) => {
+      await serial(() => {
+        Object.assign(seen, { head: git(lane, "rev-parse", "HEAD").trim(), tip: git(dirs.repo, "rev-parse", "refs/heads/deliver/board").trim(), detached: git(lane, "rev-parse", "--abbrev-ref", "HEAD").trim(), trees: [existsSync(dirs.worktree("US-1")), existsSync(dirs.worktree("US-2"))] });
+        commit(lane, "track.test");
+        writeFileSync(join(lane, "mutant.txt"), "left behind\n");
+      });
+      return authored({ check, added: [{ test: "track.test", file: "track.test", risk: "", overlapCheck: "", sensitivity: "" }] });
+    }],
+  };
+  const head = git(dirs.repo, "rev-parse", "HEAD").trim();
+
+  const { result, error, calls } = await deliver(dirs, { tests: undefined }, roles);
+
+  assert.equal(error, null);
+  assert.deepEqual([agentsOf(calls, "tests:US-1").length, agentsOf(calls, "tests:US-2").length], [0, 0]);
+  assert.deepEqual([seen.head, seen.detached, seen.trees], [seen.tip, "HEAD", [false, false]]);
+  const tip = git(dirs.repo, "rev-parse", "refs/heads/deliver/board").trim();
+  assert.deepEqual(git(dirs.repo, "log", "-1", "--format=%s", tip).trim(), "feat: track.test");
+  assert.deepEqual([git(lane, "rev-parse", "HEAD").trim(), git(lane, "status", "--porcelain")], [tip, ""]);
+  assert.deepEqual(jobsOf(dirs, result.run).filter((j) => j.name === "tests"), [{ name: "tests", key: "track-tests", cmd: check, cwd: lane }]);
+  assert.deepEqual([result.tip, result.tests, result.trackTests], [tip, [], { outcome: "landed", tests: 1 }]);
+  assert.deepEqual(git(dirs.repo, "rev-parse", "refs/omni/tests/board").trim(), tip);
+  const report = readFileSync(result.report, "utf8");
+  assert.ok(report.includes("\n- The track's tests: "), report);
+  const [author] = agentsOf(calls, "tests:track");
+  assert.deepEqual([author.model, author.phase], ["opus", "Tests"]);
+  assert.ok(author.prompt.includes(`\n## Your worktree\n${lane}, the lane worktree, detached at ${seen.tip.slice(0, 7)}, the tip of deliver/board`), author.prompt);
+  assert.ok(author.prompt.includes(`What the track changed is \`git diff ${head}..${seen.tip}\`. Its tasks that are done: US-1, US-2.`), author.prompt);
+  assert.ok(author.prompt.includes("Never return needs_decision."), author.prompt);
+
+  const again = await deliver(dirs, { tests: undefined }, {});
+  assert.equal(again.error, null);
+  assert.equal(agentsOf(again.calls, "tests:track").length, 0);
+  assert.deepEqual(again.result.trackTests, { outcome: "not_due", detail: `the track's tests are up to date at ${tip.slice(0, 7)}` });
+});
+
+test("with args.tests end, a run that leaves a task of the track open writes no tests and says when they will be; with now, the same run writes them for what is done", { timeout: 180000 }, async (t) => {
+  const open = scratch(t, [story("US-1"), story("US-2")]);
+  const { result, error, calls } = await deliver(open, { tests: "end", storyLimit: 1 }, {});
+  assert.equal(error, null);
+  assert.equal(agentsOf(calls, "tests:track").length, 0);
+  assert.deepEqual(result.trackTests, { outcome: "not_due", detail: "1 task of the track is open" });
+  assert.ok(result.notes.includes("The track's regression tests were not written in this run: 1 task of the track is open; they are written at the end of the first run after which none is open, or of a run with args.tests now."), result.notes.join("\n"));
+
+  const now = scratch(t, [story("US-1"), story("US-2")]);
+  const roles = { "tests:track": [async (call, serial) => {
+    await serial(() => commit(laneOf(now), "now.test"));
+    return authored({ check: "test -f now.test", added: [{ test: "now.test", file: "now.test", risk: "", overlapCheck: "", sensitivity: "" }] });
+  }] };
+  const ran = await deliver(now, { tests: "now", storyLimit: 1 }, roles);
+  assert.equal(ran.error, null);
+  const [author] = agentsOf(ran.calls, "tests:track");
+  assert.ok(author.prompt.includes("Its tasks that are done: US-1."), author.prompt);
+  assert.deepEqual(ran.result.trackTests, { outcome: "landed", tests: 1 });
+});
+
+test("the track's tests whose check is still red after their author is asked once more are dropped: nothing of them lands, the lane is back at the tip, the tasks stay done, and the report's notes say why; with args.tests off no test author runs and the notes say so", { timeout: 180000 }, async (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const lane = laneOf(dirs);
+  const red = async (call, serial) => {
+    await serial(() => commit(lane, `red-${agentsOfCount++}.test`));
+    return authored({ check: "false", added: [{ test: "red.test", file: "red.test", risk: "", overlapCheck: "", sensitivity: "" }] });
+  };
+  let agentsOfCount = 0;
+  const { result, error, calls } = await deliver(dirs, { tests: undefined }, { "tests:track": [red, red] });
+  assert.equal(error, null);
+  const authors = agentsOf(calls, "tests:track");
+  assert.equal(authors.length, 2);
+  assert.ok(authors[1].prompt.includes("An earlier session committed tests in the lane worktree, and they did not land on deliver/board: their check `false` failed: its output is in "), authors[1].prompt);
+  const tip = git(dirs.repo, "rev-parse", "refs/heads/deliver/board").trim();
+  assert.deepEqual(git(dirs.repo, "log", "-1", "--format=%s", tip).trim(), "feat: US-1.txt");
+  assert.deepEqual([git(lane, "rev-parse", "HEAD").trim(), git(lane, "status", "--porcelain")], [tip, ""]);
+  assert.deepEqual([result.outcomes, result.trackTests.outcome], [[{ key: "US-1", outcome: "done" }], "dropped"]);
+  assert.ok(result.notes.some((n) => n.startsWith("The track's regression tests were not written: their check `false` failed: its output is in ") && n.endsWith(", after the author was asked once more.")), result.notes.join("\n"));
+
+  const off = scratch(t, [story("US-1")]);
+  const quiet = await deliver(off, { tests: "off" }, {});
+  assert.equal(quiet.error, null);
+  assert.deepEqual([agentsOf(quiet.calls, "tests:track").length, agentsOf(quiet.calls, "tests:US-1").length, quiet.result.trackTests], [0, 0, null]);
+  assert.ok(quiet.result.notes.includes("No regression tests were written in this run (args.tests off)."), quiet.result.notes.join("\n"));
+  assert.equal(existsSync(off.worktree("US-1")), false);
+});
+
+test("the workflow's copy of the test obligation's wording is the helper's", async () => {
+  const { TEST_OBLIGATION } = await import(helper);
+  assert.ok(SOURCE.includes(`const TEST_OBLIGATION_TEXT = '${TEST_OBLIGATION.replace(/'/g, "\\'")}'`));
+});
+
+test("a track's test author that adds no test lands nothing: the track's tests count as up to date at the tip, and the notes say the existing tests already catch what it ranked", { timeout: 120000 }, async (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { result, error } = await deliver(dirs, { tests: undefined }, { "tests:track": [async () => authored()] });
+  assert.equal(error, null);
+  const tip = git(dirs.repo, "rev-parse", "refs/heads/deliver/board").trim();
+  assert.deepEqual([result.trackTests, git(dirs.repo, "rev-parse", "refs/omni/tests/board").trim()], [{ outcome: "none" }, tip]);
+  assert.ok(result.notes.includes("The track's test author added no test: the existing tests already catch what it ranked."), result.notes.join("\n"));
 });

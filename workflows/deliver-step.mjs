@@ -232,6 +232,13 @@
 //   has landed, on story/<key>, clean, at the tip of deliver/<slug>
 // - tests-drop {key}: key, removed; that worktree and its branch gone, with
 //   the tests in them
+// - tests-due {now?}: due, from, tip, done, open, why; whether the track's
+//   tests, written once at its end, are due: no task of the track open (or
+//   now), and deliver/<slug> moved since refs/omni/tests/<slug>
+// - tests-land {base}: landed, base, final, files, or landed false with
+//   reason, or nothing; the commits the track's test author made in the lane
+//   worktree land by the compare-and-swap from base, and
+//   refs/omni/tests/<slug> moves to what landed (to base, with nothing)
 // - finish {report: {outcomes: [{key, outcome, detail?}], council: {settled,
 //   majority, asked}, journeys?: [line], notes?: [line], uncompared?: [{key,
 //   boards, reason}]}}: thread, posted, report, stopped, pr ({url, created}
@@ -1034,6 +1041,10 @@ const reconcileWorktree = (b, wt, branch) => {
 const REBASE_MS = 5 * 60000
 const rebaseMs = () => delay(Number(process.env.OMNI_DELIVER_REBASE_MS) || REBASE_MS)
 const tipOf = (b) => b.git(['rev-parse', `refs/heads/${b.branch}`]).trim()
+// Where tests-land records the commit the track's tests were written up to,
+// and the key a landing of them has in run.json.
+const testsRefOf = (b) => `refs/omni/tests/${b.slug}`
+const TRACK_TESTS = 'track-tests'
 // A worktree of the repository, clean and detached at rev; made when it is
 // missing: the lane worktree, or the tip worktree.
 const detachedAt = (b, dir, rev, what) => {
@@ -1413,7 +1424,7 @@ const reportText = (b, info, report) => {
   return `${[
     `# ${b.track}: build report of ${b.runId}`,
     ...list(report.notes).map(String),
-    `## Built\n${lines(landed.map((l) => `${named(l.key)}${l.tests ? ', its tests' : ''}: ${inRepo(l)}${commitsOf(l).join('; ') || 'no commits'}`))}`,
+    `## Built\n${lines(landed.map((l) => `${l.key === TRACK_TESTS ? 'The track\'s tests' : `${named(l.key)}${l.tests ? ', its tests' : ''}`}: ${inRepo(l)}${commitsOf(l).join('; ') || 'no commits'}`))}`,
     `## Waiting on a question\n${unread || `${lines(waiting)}${waiting.length ? '\n\nAnswer on the track\'s Behaviour screen; the next build takes these tasks up.' : ''}`}`,
     `## Failed\n${unread ? [unread, ...failedLines.map((l) => `- ${l}`)].join('\n') : lines(failedLines)}`,
     `## Waiting for another task\n${unread || lines(heldLines)}`,
@@ -2358,6 +2369,59 @@ const STEPS = {
   // tests its author did not get to land.
   'tests-drop': (b, p) => missing(p, 'key') || { key: p.key, removed: removeWorktree(b, p.key, true) },
 
+  // Whether the track's tests are due, written once at its end: when no task
+  // of the track is open (each is done or cancelled), or with now, and
+  // deliver/<slug> moved since they last landed, which tests-land records in
+  // refs/omni/tests/<slug>. from: the commit they were written up to, else
+  // the merge-base of the checkout's branch and the tip, else null; done: the
+  // keys of the done tasks; open: the keys of the others.
+  'tests-due': (b, p) => {
+    const tip = tipOf(b)
+    const stories = b.listStories()
+    const done = stories.filter((s) => s.status === 'done').map((s) => s.key)
+    const open = stories.filter((s) => s.status !== 'done' && s.status !== 'cancelled').map((s) => s.key)
+    const last = (tryRun('git', ['-C', b.root, 'rev-parse', '--verify', '--quiet', testsRefOf(b)]) || '').trim()
+    const base = baseOf(b.root)
+    const from = last && isAncestorIn(b.root, last, tip) ? last : base ? (tryRun('git', ['-C', b.root, 'merge-base', base, tip]) || '').trim() || null : null
+    const why = from === tip ? `the track's tests are up to date at ${short(tip)}` : open.length && p.now !== true ? `${open.length} task${open.length === 1 ? '' : 's'} of the track ${open.length === 1 ? 'is' : 'are'} open` : done.length === 0 ? 'no task of the track is done' : null
+    return { due: why === null, from, tip, done: done.slice(0, 200), open: open.slice(0, LISTED), why }
+  },
+
+  // The commits the track's test author made in the lane worktree land on
+  // deliver/<slug> by the compare-and-swap from base, and
+  // refs/omni/tests/<slug> moves to them. Refused when the lane has a branch
+  // checked out, has uncommitted changes, or does not descend from base. With
+  // no commit (the lane at base), nothing lands, and the ref moves to base:
+  // the track's tests are up to date there.
+  'tests-land': (b, p, { marker, mark }) => missing(p, 'base') || (() => {
+    const refused = (reason) => ({ landed: false, reason })
+    let final = marker && marker.swapped
+    if (!final) {
+      if (headRef(b.lane)) return refused(`the lane worktree has ${headRef(b.lane).replace(/^refs\/heads\//, '')} checked out, not a detached HEAD`)
+      const dirty = changedFiles(b.lane)
+      if (dirty.length) return refused(`the lane worktree has uncommitted changes in ${dirty.length} file${dirty.length === 1 ? '' : 's'} (${dirty.slice(0, 5).join(', ')}${dirty.length > 5 ? ', and more' : ''})`)
+      final = b.git(['-C', b.lane, 'rev-parse', 'HEAD']).trim()
+      if (final === p.base) {
+        b.git(['update-ref', testsRefOf(b), p.base])
+        return { landed: false, nothing: true, base: p.base }
+      }
+      if (!isAncestorIn(b.root, p.base, final)) return refused(`the lane's HEAD ${short(final)} does not descend from the base ${short(p.base)}`)
+      try {
+        b.git(['update-ref', `refs/heads/${b.branch}`, final, p.base])
+      } catch (e) {
+        const tip = tipOf(b)
+        if (tip !== p.base) return refused(`${b.branch} moved to ${short(tip)} since the base ${short(p.base)}`)
+        throw e
+      }
+      mark({ swapped: final })
+    }
+    b.git(['update-ref', testsRefOf(b), final])
+    if (b.foreign) tipAt(b, final)
+    updateRun(b.runRoot, b.runId, (info) => ({ ...info, landed: [...(info.landed || []).filter((l) => l.final !== final), { key: TRACK_TESTS, base: p.base, final, tests: true }] }))
+    const files = b.git(['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', p.base, final]).split('\0').filter(Boolean)
+    return { landed: true, base: p.base, final, files: files.length }
+  })(),
+
   // Posts the run's report on its thread, from a body file, after stopping
   // the run's jobs that still run and pushing for the pull request
   // (pullRequest), and gives the lock up. The marker keeps what the push and
@@ -2418,7 +2482,7 @@ const STEPS = {
 }
 // The steps whose bodies are recorded under their opId, so that a repeat does
 // not write twice. The others only read, or wait: a repeat runs them again.
-const WRITES = new Set(['claim', 'rework', 'release', 'move', 'block', 'unblock', 'finding', 'decision', 'obligations', 'files', 'thread-open', 'question-ask', 'park', 'unblock-pass', 'retry-pass', 'worktree', 'clarity-record', 'checks-set', 'job-start', 'job-kill', 'lane-prepare', 'lane-clean', 'lane-base', 'lane-reset', 'lane-candidate', 'lane-land', 'tests-prepare', 'tests-drop', 'design-export', 'setup-check', 'setup-land', 'repo-open', 'finish'])
+const WRITES = new Set(['claim', 'rework', 'release', 'move', 'block', 'unblock', 'finding', 'decision', 'obligations', 'files', 'thread-open', 'question-ask', 'park', 'unblock-pass', 'retry-pass', 'worktree', 'clarity-record', 'checks-set', 'job-start', 'job-kill', 'lane-prepare', 'lane-clean', 'lane-base', 'lane-reset', 'lane-candidate', 'lane-land', 'tests-prepare', 'tests-drop', 'tests-land', 'design-export', 'setup-check', 'setup-land', 'repo-open', 'finish'])
 
 // ---- start: the lock, reconcile, the deliver branch, the checks ------------
 // A start repeated by a retried courier comes within minutes of the first.
