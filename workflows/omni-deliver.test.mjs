@@ -483,7 +483,7 @@ test("without args.helper a courier runs ~/.claude/omni/deliver-step.mjs, for it
   assert.deepEqual(logs, [1, 2, 3].map((i) => `courier:start: the courier returned nothing; trying again (${i} of 3)`));
 });
 
-test("a courier that returns nothing, miscopies the payload or changes the output is sent again with the same opId: the helper refuses the miscopy and answers the repeat from its record, so the claim is made once and the story goes on", { timeout: 60000 }, async (t) => {
+test("a courier that returns nothing, miscopies the payload or changes the output is sent again with the same opId, on courierRetry from the first miscopy on: the helper refuses the miscopy and answers the repeat from its record, so the claim is made once and the story goes on", { timeout: 60000 }, async (t) => {
   const dirs = scratch(t, [story("US-1")]);
   const faults = ["nothing", "payload", "output"];
   let tries = 0;
@@ -497,6 +497,8 @@ test("a courier that returns nothing, miscopies the payload or changes the outpu
   const claims = agentsOf(calls, first);
   assert.equal(claims.length, 4, "four tries of the first claim");
   assert.equal(new Set(claims.map((c) => c.prompt)).size, 1);
+  // After the first miscopy every try goes to courierRetry.
+  assert.deepEqual(claims.map((c) => c.model), ["haiku", "haiku", "opus", "opus"]);
   assert.equal(fileIn(claims[0].prompt), join(dirs.repo, ".omni", "runs", result.run, "in", "claim-context-worktree-US-1-1.json"));
   assert.deepEqual(claimsOf(dirs, "US-1"), ["implementing", "review", "testing"]);
   const retries = logs.filter((l) => l.startsWith(`${first}: `));

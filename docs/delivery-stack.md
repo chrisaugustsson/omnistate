@@ -154,7 +154,9 @@ args such as `{"feature": "Rename a project", "storyLimit": 3}`:
 | `helper` | `~/.claude/omni/deliver-step.mjs` | another path to the helper |
 
 Every role runs on opus, except `impl`, a story's first attempt, and `docs` on
-sonnet, and `courier` on haiku.
+sonnet, and `courier` on haiku. A courier that miscopied its payload or
+changed the helper's output tends to make the same slip again, so every try
+after one runs on `courierRetry`, opus.
 
 The run pushes once, at its end: the feature's branch, for its pull request
 (see The pull request). It merges nothing, and never moves the checkout's
