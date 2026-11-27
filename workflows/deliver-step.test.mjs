@@ -1904,8 +1904,8 @@ test("retry-pass resolves every open finding of each task in the backlog, not bl
   ]);
   const { run } = start(dirs);
 
-  const body = step(dirs, run, "retry-pass", { opId: "retry-pass-1" });
-  const again = step(dirs, run, "retry-pass", { opId: "retry-pass-1" });
+  const body = step(dirs, run, "retry-pass", { opId: "retry-pass-1", tries: 3 });
+  const again = step(dirs, run, "retry-pass", { opId: "retry-pass-1", tries: 3 });
 
   assert.deepEqual(body.retried, ["US-1", "US-6"]);
   assert.deepEqual(pick(again), pick(body));
@@ -3414,6 +3414,7 @@ test("the report lists each task once: waiting on an open question with its node
   });
   const { run } = start(dirs);
   const report = {
+    tries: 3,
     outcomes: [{ key: "US-5", outcome: "failed", detail: "\nthe courier returned nothing\nsecond line" }, { key: "US-4", outcome: "parked", detail: "failed 3 tries" }],
     council: { settled: 0, majority: 0, asked: 0 },
     uncompared: [{ key: "US-11", boards: ["b1", "b2"], reason: "The page did not open" }, { key: "US-12", boards: ["b3"], reason: "y".repeat(400) }],

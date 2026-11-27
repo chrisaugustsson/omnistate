@@ -163,7 +163,7 @@
 //   whichever the tree has first, records the decision "Asked on the
 //   behaviour tree: question <id> on node <node>. The task waits for the
 //   answer.", and blocks the task when block is true
-// - park {key}: key, attempt, removed; the task that failed its third try
+// - park {key}: key, attempt, removed; the task that failed its last try
 //   goes to the backlog, not blocked, its findings open, and its worktree is
 //   removed while its branch story/<key> stays, with the commits of its tries,
 //   for the next round to continue from (removed: true when the worktree is
@@ -175,8 +175,9 @@
 //   blocked task whose tree questions are all answered and whose linked
 //   threads all have a conclusion gets each answer as a decision, its open
 //   findings resolved, and is unblocked
-// - retry-pass {}: retried (the keys of the tasks in the backlog, not blocked,
-//   with an open finding marked [attempt 3], whose open findings it resolved)
+// - retry-pass {tries}: retried (the keys of the tasks in the backlog, not
+//   blocked, with an open finding marked [attempt <n>], n at least tries (the
+//   round's limit, 5 when left out), whose open findings it resolved)
 // - worktree {key}: key, path, branch, created (true when the story starts on
 //   a branch of its own just cut, false when its branch has earlier work, such
 //   as the branch a parked task kept); moved (the folder it moved the
@@ -1120,6 +1121,8 @@ const threadsOf = (b, story) => {
 // finding when it records the human's answers, so only open findings count,
 // and an answer restarts the budget.
 const ATTEMPT = /^\[attempt (\d+)\] ?/
+// A round's tries: the workflow sends its limit as `tries`, 5 when it does not.
+const triesOf = (n) => (Number.isInteger(n) && n > 0 ? n : 5)
 const attemptOf = (story) => (story.findings || []).filter((f) => !f.resolved).reduce((n, f) => Math.max(n, Number((String(f.text).match(ATTEMPT) || [])[1] || 0)), 0)
 // The open findings by attempt, with their numbers taken off, those that
 // used no attempt (a rebase conflict) apart, and the resolved ones of the
@@ -1381,11 +1384,12 @@ const reportText = (b, info, report) => {
   const take = (s) => !listed.has(s.key) && listed.add(s.key)
   const asking = stories.filter((s) => s.blocked && open(s) && take(s))
   const waiting = asking.flatMap((s) => waitsOf(boardOfKey.get(s.key) || b, s).map((w) => `${named(s.key)}: ${w}`))
-  const parked = stories.filter((s) => s.status === 'backlog' && !s.blocked && !listed.has(s.key) && (s.findings || []).some((f) => !f.resolved && Number((String(f.text).match(ATTEMPT) || [])[1]) === 3) && take(s))
+  const tries = triesOf(report.tries)
+  const parked = stories.filter((s) => s.status === 'backlog' && !s.blocked && !listed.has(s.key) && (s.findings || []).some((f) => !f.resolved && Number((String(f.text).match(ATTEMPT) || [])[1]) >= tries) && take(s))
   const failedLines = parked.map((s) => {
     const { findings } = findingsOf(s)
     const last = findings.length ? findings[findings.length - 1].findings : []
-    return [`${named(s.key)}: parked after 3 tries`, ...last.map((f) => `  - ${cut(f.text.replace(/\s+/g, ' ').trim(), 300)}`)].join('\n')
+    return [`${named(s.key)}: parked after ${tries} tries`, ...last.map((f) => `  - ${cut(f.text.replace(/\s+/g, ' ').trim(), 300)}`)].join('\n')
   })
   for (const o of list(report.outcomes)) {
     if (!o.key || o.outcome !== 'failed' || listed.has(o.key)) continue
@@ -1891,7 +1895,7 @@ const STEPS = {
     return { key: p.key, question: id, node: nodeId }
   })(),
 
-  // A task that failed its third try is left in the backlog, not blocked,
+  // A task that failed its last try is left in the backlog, not blocked,
   // with its findings open, and its worktree is removed: no thread, the next
   // run retries it. Its branch story/<key> stays, with the commits of its
   // tries, and the next round's worktree is made on it again. A repeat does
@@ -1972,11 +1976,13 @@ const STEPS = {
     return { unblocked, log: log(), ...withTracks(entries, unblocked) }
   },
 
-  // A task parked after its third failed try (in the backlog, not blocked,
-  // an open finding marked [attempt 3]) is taken up again by the next run:
+  // A task parked after its last failed try (in the backlog, not blocked,
+  // an open finding marked [attempt <n>], n at least the limit `tries`) is
+  // taken up again by the next run:
   // its open findings are resolved, so that attempts count from 0 (attemptOf).
   // A repeat finds nothing left open on those it did.
   'retry-pass': (b, p, { info }) => {
+    const tries = triesOf(p.tries)
     const retried = []
     let entries = []
     try {
@@ -1984,7 +1990,7 @@ const STEPS = {
       for (const { board, story } of entries) {
         if (story.status !== 'backlog' || story.blocked) continue
         const open = (story.findings || []).map((f, i) => [f, i]).filter(([f]) => !f.resolved)
-        if (!open.some(([f]) => Number((String(f.text).match(ATTEMPT) || [])[1]) === 3)) continue
+        if (!open.some(([f]) => Number((String(f.text).match(ATTEMPT) || [])[1]) >= tries)) continue
         for (const [, i] of open) board.write('resolve', story.key, ['--finding', String(i)])
         retried.push(story.key)
       }

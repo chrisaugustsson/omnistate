@@ -305,7 +305,7 @@ async function deliver(dirs, args = {}, roles = {}, { fault = () => null, source
   let result = null;
   let error = null;
   try {
-    result = await compile(source)({ track: "board", helper, tests: "task", ...args }, rt.agent, rt.parallel, rt.pipeline, rt.phase, rt.log, NoDate, NoRandom);
+    result = await compile(source)({ track: "board", helper, tests: "task", tries: 3, ...args }, rt.agent, rt.parallel, rt.pipeline, rt.phase, rt.log, NoDate, NoRandom);
   } catch (e) {
     error = e;
   }
@@ -462,7 +462,7 @@ test("a courier is a haiku agent at low effort with the schema {exitCode, output
   const startHash = fnv1a(JSON.stringify({ opId: "start-1", track: "Bob's board", force: true }));
   assert.deepEqual([fileIn(couriers[0].prompt), commandIn(couriers[0].prompt)], [null, `node ${helper} start --op start-1 --track 'Bob'\\''s board' --force --hash ${startHash}`]);
   const file = join(dirs.repo, ".omni", "runs", result.run, "in", "unblock-pass-retry-pass-clarity-pending-1.json");
-  const payload = JSON.stringify({ opId: "unblock-pass-retry-pass-clarity-pending-1", steps: [{ name: "unblock-pass", fields: {} }, { name: "retry-pass", fields: {} }, { name: "clarity-pending", fields: {} }] });
+  const payload = JSON.stringify({ opId: "unblock-pass-retry-pass-clarity-pending-1", steps: [{ name: "unblock-pass", fields: {} }, { name: "retry-pass", fields: { tries: 3 } }, { name: "clarity-pending", fields: {} }] });
   assert.deepEqual([fileIn(couriers[1].prompt), payloadIn(couriers[1].prompt), commandIn(couriers[1].prompt)], [file, payload, `node ${helper} batch --run ${result.run} --payload ${file} --hash ${fnv1a(payload)}`]);
   const list = join(dirs.repo, ".omni", "runs", result.run, "in", "list-1.json");
   assert.deepEqual([fileIn(couriers[2].prompt), payloadIn(couriers[2].prompt), commandIn(couriers[2].prompt)], [list, '{"opId":"list-1"}', `node ${helper} list --run ${result.run} --payload ${list} --hash ${fnv1a('{"opId":"list-1"}')}`]);
@@ -1246,6 +1246,23 @@ test("after 3 failed tries the task is parked: back in the backlog, not blocked,
   assert.deepEqual(git(dirs.repo, "log", "--format=%s", "refs/heads/deliver/board..refs/heads/story/US-1").trim().split("\n"), ["feat: US-1.txt", "feat: US-1.txt", "feat: US-1.txt"]);
 });
 
+test("without args.tries a round has 5 tries: the task is parked after its fifth and the report says so, and a task an earlier run parked after 3 is not taken up again but goes on with tries 4 and 5", { timeout: 60000 }, async (t) => {
+  const open = [1, 2, 3].map((n) => ({ stage: "review", text: `[attempt ${n}] Still pink`, files: [], resolved: false }));
+  const dirs = scratch(t, [story("US-1", { criteria: [{ text: "The badge is red", human_check: false }] }), story("US-2", { findings: open })]);
+  const unmet = (evidence) => reviewed("fail", { unmet: { 0: evidence } });
+  const roles = { "review:US-1": [1, 2, 3, 4, 5].map((n) => unmet(`Pink ${n} at src/badge.rs:1`)) };
+
+  const { result, error, calls, logs } = await deliver(dirs, { implementers: 1, tries: undefined }, roles);
+
+  assert.equal(error, null);
+  assert.equal(agentsOf(calls, "impl:US-1").length, 5);
+  assert.deepEqual(findingsOf(dirs, "US-1").slice(-1), [["review", '[attempt 5] Criterion not met: "The badge is red". Pink 5 at src/badge.rs:1', [], false]]);
+  assert.deepEqual(logs.filter((l) => l.startsWith("Parked tasks tried again")), []);
+  assert.deepEqual(agentsOf(calls, "impl:US-2").map((c) => lineAfter(c.prompt, "## Your task now\n").slice(0, 22)), ["This is attempt 4 of 5"]);
+  assert.deepEqual(result.outcomes.map((o) => [o.key, o.outcome, o.detail]).sort(), [["US-1", "parked", "failed 5 tries"], ["US-2", "done", undefined]]);
+  assert.ok(readFileSync(result.report, "utf8").includes("\n- US-1 Story US-1: parked after 5 tries\n"), readFileSync(result.report, "utf8"));
+});
+
 test("a parked task's next round continues on the branch park kept: its worktree is made on story/<key> again, past a registration an older run left locked with its folder gone, its first implementer is told to continue from the commits there, and the task lands with them", { timeout: 60000 }, async (t) => {
   const open = [1, 2, 3].map((n) => ({ stage: "review", text: `[attempt ${n}] Still pink`, files: [], resolved: false }));
   const dirs = scratch(t, [story("US-1", { findings: open })]);
@@ -1260,7 +1277,7 @@ test("a parked task's next round continues on the branch park kept: its worktree
   assert.equal(error, null);
   const [impl] = agentsOf(calls, "impl:US-1");
   assert.equal(worktreeIn(impl.prompt), wt);
-  assert.equal(lineAfter(impl.prompt, "## Your task now\n"), "This is attempt 1 of 3 of this round. The story was parked after the 3 failed attempts of its earlier round, and its branch kept: the worktree is on it again, with the commits of that round. Continue from those commits, do not start over. The findings of that round, resolved now that this round has started, say what failed then, and those of its last attempt what was still left to fix: fix each of those that still holds.");
+  assert.equal(lineAfter(impl.prompt, "## Your task now\n"), "This is attempt 1 of 3 of this round. The story was parked after the failed attempts of its earlier round, and its branch kept: the worktree is on it again, with the commits of that round. Continue from those commits, do not start over. The findings of that round, resolved now that this round has started, say what failed then, and those of its last attempt what was still left to fix: fix each of those that still holds.");
   assert.equal(dirs.story("US-1").status, "done");
   assert.deepEqual(git(dirs.repo, "log", "--format=%s", "main..refs/heads/deliver/board").trim().split("\n").slice(-2), ["feat: US-1.txt", "feat: earlier.txt"]);
 });
@@ -1572,6 +1589,29 @@ test("in a track with a behaviour tree, a question whose ask on the tree fails i
 
 // A task's text with Covers lines for the given node IDs.
 const coversNodes = (...ids) => `Show a badge.\nCovers, in the track's behaviour tree (\`omni behaviour read <id> --track "board"\`):\n${ids.map((id, i) => `- ${id} v1 \`badge/${i}\`\n`).join("")}`;
+
+test("an implementer of a task that covers tree nodes is told to read them and list each settled case; one that returns ready with a node left out of its nodes is asked once more in the same attempt, using no try, and the task goes on whatever the second says; a full list, or a task with no nodes, is not asked again", { timeout: 120000 }, async (t) => {
+  const covers = coversNodes("node-badge", "node-colour");
+  const all = [{ node: "node-badge", case: "A badge shows", where: "src/badge.rs:1" }, { node: "node-colour", case: "It is red", where: "src/badge.rs:2" }];
+  const dirs = scratch(t, [story("US-1", { text: covers }), story("US-2", { text: covers }), story("US-3", { text: covers }), story("US-4", { text: "Show a badge." })]);
+  const roles = {
+    "impl:US-1": [built("US-1.txt", { nodes: all.slice(0, 1) }), built("US-1b.txt", { nodes: all })],
+    "impl:US-2": [built("US-2.txt", { nodes: all })],
+    "impl:US-3": [built("US-3.txt"), built("US-3b.txt")],
+  };
+
+  const { result, error, calls, logs } = await deliver(dirs, {}, roles);
+
+  assert.equal(error, null);
+  const implsOf = (key) => agentsOf(calls, `impl:${key}`);
+  assert.deepEqual(["US-1", "US-2", "US-3", "US-4"].map((key) => implsOf(key).length), [2, 1, 2, 1]);
+  assert.match(implsOf("US-2")[0].prompt, /- Read every covered node before you write code\./);
+  assert.doesNotMatch(implsOf("US-4")[0].prompt, /Read every covered node/);
+  assert.equal(lineAfter(implsOf("US-1")[1].prompt, "## Your task now\n"), `This is attempt 1 of 3 of this round. An earlier session of this attempt returned ready, but its nodes list nothing for node-colour. What it committed or left uncommitted is in the worktree: continue from it, do not start over. Read each of those nodes with \`OMNI_RUN=${result.run} OMNI_ROLE=impl OMNI_TRACK='board' omni behaviour read <node id>\`, check the code against each answered question and rule on it, build and commit what the code does not do yet, and return ready again, with nodes filled for every covered node and all your decisions.`);
+  assert.match(lineAfter(implsOf("US-3")[1].prompt, "## Your task now\n"), /nodes list nothing for node-badge, node-colour\./);
+  assert.ok(logs.includes("US-3: the implementer listed nothing for node-badge, node-colour; asked once more"), logs.join("\n"));
+  assert.deepEqual(["US-1", "US-2", "US-3", "US-4"].map((key) => [dirs.story(key).status, findingsOf(dirs, key).length]), [["done", 0], ["done", 0], ["done", 0], ["done", 0]]);
+});
 
 test("a task that covers tree nodes has every building agent read them with omni behaviour read, an answered question settled, a binding rule and an open question undecided; a task that covers none has no word of the tree in any prompt", { timeout: 120000 }, async (t) => {
   const dirs = scratch(t, [
@@ -2324,6 +2364,8 @@ test("a difference from a board sends the task back with every criterion met: ea
   assert.ok(order.indexOf("courier:design-export") < order.indexOf("impl:US-1"), order.join(" "));
   const [verify] = agentsOf(calls, "verify:US-1");
   assert.deepEqual(verify.schema.required, ["criteria", "boards"]);
+  // The app's frame and the focus or hover of the moment are not what the task builds.
+  assert.ok(verify.prompt.includes("the app's frame around it as your session happens to show it (the navigation sidebar expanded or collapsed, the header, a panel the member opens and closes, such as a side panel left closed) is no difference, and neither is the focus ring or the hover style of the element that has the focus or the pointer while you look, where the board draws it at rest."), verify.prompt);
 });
 
 test("a board the verifier did not compare, or gave no entry for, lands the task with every criterion met and no difference, and the report's uncompared names the task, the boards and the distinct reasons; a task without boards gets a verifier whose schema does not require them, lands on its criteria and is not in uncompared", { timeout: 120000 }, async (t) => {
@@ -3203,6 +3245,7 @@ test("the run ends with the journeys check in the lane worktree, then finish get
   assert.deepEqual({ ...report, outcomes: [...report.outcomes].sort((a, b) => a.key.localeCompare(b.key)) }, {
     outcomes: [{ key: "US-1", outcome: "done" }, { key: "US-2", outcome: "done" }],
     council: { settled: 0, majority: 0, asked: 0 },
+    tries: 3,
     journeys: ["healthy: One journey spans them.", "Badge, then count: works"],
     notes: ["The run took its storyLimit of 2 stories."],
   });

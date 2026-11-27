@@ -172,7 +172,7 @@ which git ignores.
   (see A new project).
 - **Unblock.** A blocked task whose questions are all answered gets each
   answer as a decision, its open findings resolved, and is unblocked, with a
-  new round of tries (see Questions). Then each task parked after 3 tries is
+  new round of tries (see Questions). Then each task parked after its last try is
   taken up again (see Parking).
 - **Setup.** In a setup run only: the task `Set up the project`, first and
   alone, straight in the folder (see A new project).
@@ -257,7 +257,12 @@ and testing.
    a checkout that was moved, is moved into `<stories dir>/<key>`, so that
    `git worktree add` does not stop with "is already used by worktree". From the second attempt on, the implementer runs on `implRetry`,
    and reads every earlier finding, by attempt, on the board. Implementers
-   write no tests and never start the stack. A worktree an implementer left with another branch or a
+   write no tests and never start the stack. An implementer of a task that
+   covers nodes of the behaviour tree reads them before it writes code, and
+   returns `nodes`: each answered question and rule on them, with where the
+   code does it. One that returns ready with a covered node missing from
+   `nodes` is asked once more in the same attempt, which uses no try; the
+   task goes on whatever that second session returns. A worktree an implementer left with another branch or a
    detached HEAD checked out goes back on `story/<key>` when it is clean, and
    the next implementer is told which commits to bring over with
    `git cherry-pick`; one with work in progress (uncommitted changes, a rebase
@@ -361,7 +366,7 @@ written.
 What sends a story back:
 
 - A failed review or verification, a criterion not met or a difference from
-  a design board, uses one of the story's 3 tries in its round. The story
+  a design board, uses one of the story's tries in its round. The story
   stays held where it failed until an implementer's slot is free, ahead of
   new stories; then one helper step, `rework`, moves it to the backlog and
   claims it again, and its next implementer goes on in its worktree. After
@@ -546,7 +551,7 @@ human, and only its own task waits:
   task is answered, and every thread linked from it has a conclusion, each
   answer becomes a decision of the task (by `human`, or `agent` when an agent
   answered it), its open findings are resolved, which starts a new round of
-  3 tries, and it is unblocked. A question that cannot be read keeps its task
+  tries, and it is unblocked. A question that cannot be read keeps its task
   blocked and says so in the log.
 - A feature without a behaviour tree has no node to ask on: there the
   question opens a thread linked from the task, which blocks it, and the
@@ -585,14 +590,16 @@ A task without a board is checked on its criteria only.
 
 ## Parking
 
-A task gets 3 tries per round. A round starts on its first run, after an
-answer to its question, and when a later run takes it up after parking.
+A task gets 5 tries per round, or `args.tries`. A round starts on its first run, after an
+answer to its question, and when a later run takes it up after parking. A
+task parked under a lower limit goes on with its remaining tries when the
+limit is raised, instead of starting a new round.
 
-- After the third failed try in a round, the helper's `park` leaves the task
+- After the last failed try in a round, the helper's `park` leaves the task
   in the backlog, not blocked, with its findings open, and removes its
   worktree but keeps `story/<key>`, with the commits of its tries. No thread
   opens.
-- The report lists it under Failed, `parked after 3 tries`, with the last
+- The report lists it under Failed, `parked after 5 tries` (the round's limit), with the last
   try's findings. A task whose `blocked_by` names it is not pickable on the
   board, and the report lists it under Waiting for another task.
 - The next run's `retry-pass`, after the unblock pass, finds every task in
@@ -756,7 +763,7 @@ from it as unknown, which the report says. It has, in order:
   task's tests on a line of their own;
 - Waiting on a question: each open question, with its node and its
   recommendation, or the open thread, from the board;
-- Failed: the tasks parked after 3 tries, with the last try's findings, and
+- Failed: the tasks parked after their last try, with the last try's findings, and
   those stopped on an error, with the error;
 - Waiting for another task: the backlog tasks held through `blocked_by` by a
   task that waits or failed, with the keys they wait for;
