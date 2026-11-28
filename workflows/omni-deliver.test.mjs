@@ -46,11 +46,6 @@ const NoRandom = Object.create(Math, { random: { value: unavailable("Math.random
 
 const git = (cwd, ...argv) => execFileSync("git", argv, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-// Settles with the promise, or after ms at the latest.
-const within = (promise, ms) => {
-  let timer;
-  return Promise.race([promise, new Promise((resolve) => { timer = setTimeout(resolve, ms); })]).finally(() => clearTimeout(timer));
-};
 
 function liveProcess(t) {
   const child = spawn("sleep", ["60"], { stdio: "ignore" });
@@ -198,11 +193,6 @@ const gap = (question, impact, fields = {}) => ({ criterion: "The badge has a co
 const verified = (failed = {}) => (call, serial, dirs) => ({ criteria: criteriaIn(call, dirs).map((c) => ({ ...c, ok: !(c.index in failed), evidence: failed[c.index] || "Ran it" })) });
 // A test author that is done; `fields` gives its commit, check and added tests.
 const authored = (fields = {}) => ({ status: "done", commit: "", check: "", oracle: [], existingCoverage: [], added: [], reused: [], changedOrRemoved: [], notAdmitted: [], ...fields });
-// A test author that commits a test file in its worktree, the story's, with a check.
-const testsIn = (file, check = "true") => async (call, serial) => {
-  await serial(() => commit(worktreeIn(call.prompt), file));
-  return authored({ check, added: [{ test: file, file, risk: "", overlapCheck: "", sensitivity: "" }] });
-};
 
 // What a role agent answers when its test gives it nothing: a clarity check
 // with no gap, an implementer that commits a file, a reviewer that passes
@@ -297,15 +287,17 @@ function runtime(dirs, roles, fault, concurrent, written, installed, broken) {
 }
 
 // Runs the workflow to its end under the fake runtime, with the worktree's
-// helper; gives what it returned or threw, and the runtime's record. Tests
-// are written per task unless args.tests says otherwise: most tests here
-// pin that mode, and those of the track's tests pass tests themselves.
+// helper; gives what it returned or threw, and the runtime's record. No
+// regression tests are written unless args.tests says otherwise, which the
+// run's notes say (NO_TESTS): the tests of the track's tests pass tests
+// themselves.
+const NO_TESTS = "No regression tests were written in this run (args.tests off).";
 async function deliver(dirs, args = {}, roles = {}, { fault = () => null, source = SOURCE, concurrent = true, written = (call, r) => JSON.stringify(r), installed = null, broken = {} } = {}) {
   const rt = runtime(dirs, roles, fault, concurrent, written, installed, broken);
   let result = null;
   let error = null;
   try {
-    result = await compile(source)({ track: "board", helper, tests: "task", tries: 3, ...args }, rt.agent, rt.parallel, rt.pipeline, rt.phase, rt.log, NoDate, NoRandom);
+    result = await compile(source)({ track: "board", helper, tests: "off", tries: 3, ...args }, rt.agent, rt.parallel, rt.pipeline, rt.phase, rt.log, NoDate, NoRandom);
   } catch (e) {
     error = e;
   }
@@ -351,19 +343,6 @@ const timeline = (dirs, key) => dirs.state().calls
 const boardLog = (dirs) => dirs.state().calls
   .filter((c) => c.argv[0] === "story" && (c.argv[1] === "claim" || c.argv[1] === "move"))
   .map((c) => `${c.argv[1]} ${c.argv[2]} ${c.argv[c.argv.indexOf(c.argv[1] === "claim" ? "--stage" : "--to") + 1]}`);
-// The most stories the board had in a stage at once: a claim for the stage
-// counts one in, a move to one of `out` one out.
-const peakIn = (dirs, stage, out) => {
-  let now = 0;
-  let peak = 0;
-  for (const entry of boardLog(dirs)) {
-    const [verb, , where] = entry.split(" ");
-    if (verb === "claim" && where === stage) now++;
-    if (verb === "move" && out.includes(where)) now--;
-    peak = Math.max(peak, now);
-  }
-  return peak;
-};
 // The threads on the board besides the Run thread that start opens.
 const questions = (dirs) => dirs.state().threads.filter((th) => !/^Run run-\d{8}-\d{6}-\d+$/.test(th.title));
 const findingsOf = (dirs, key) => (dirs.story(key).findings || []).map((f) => [f.stage, f.text, f.files, f.resolved]);
@@ -509,11 +488,10 @@ test("a courier that returns nothing, miscopies the payload or changes the outpu
   assert.deepEqual(result.outcomes, [{ key: "US-1", outcome: "done" }]);
 });
 
-test("a clean story takes 9 courier calls from its claim to its landing, and its tests 4 more: steps that always follow each other go in one call, and a check that ends within its start's wait needs no wait of its own", { timeout: 120000 }, async (t) => {
+test("a clean story takes 9 courier calls from its claim to its landing: steps that always follow each other go in one call, and a check that ends within its start's wait needs no wait of its own", { timeout: 120000 }, async (t) => {
   const dirs = scratch(t, [story("US-1", { criteria: [{ text: "The badge is red", human_check: false }] })]);
   const roles = {
     "impl:US-1": [built("src/badge.rs", { decisions: [{ question: "Which red?", choice: "#c00" }] })],
-    "tests:US-1": [testsIn("badge.test")],
   };
 
   const { result, error, calls } = await deliver(dirs, {}, roles);
@@ -532,15 +510,11 @@ test("a clean story takes 9 courier calls from its claim to its landing, and its
     "courier:job-start:US-1",
     "courier:job-start:US-1",
     "courier:lane-clean+lane-land:US-1",
-    "courier:tests-prepare+context:US-1",
-    "courier:lane-prepare:US-1",
-    "courier:job-start:US-1",
-    "courier:lane-clean+lane-land:US-1",
   ]);
   // The same steps as before, in the same order, in fewer calls.
   const sent = stepsOf(calls).filter((s) => own(s.label)).map((s) => s.name);
-  assert.deepEqual(sent.slice(sent.indexOf("claim")), ["claim", "context", "worktree", "decision", "files", "move", "claim", "context", "move", "claim", "lane-prepare", "context", "job-start", "job-start", "job-start", "lane-clean", "lane-land", "tests-prepare", "context", "lane-prepare", "job-start", "lane-clean", "lane-land"]);
-  assert.deepEqual(stepsNamed(calls, "job-start", "US-1").map((s) => s.fields.waitSeconds), [480, 480, 480, 480]);
+  assert.deepEqual(sent.slice(sent.indexOf("claim")), ["claim", "context", "worktree", "decision", "files", "move", "claim", "context", "move", "claim", "lane-prepare", "context", "job-start", "job-start", "job-start", "lane-clean", "lane-land"]);
+  assert.deepEqual(stepsNamed(calls, "job-start", "US-1").map((s) => s.fields.waitSeconds), [480, 480, 480]);
   assert.deepEqual(timeline(dirs, "US-1"), ["claim implementing", "move implemented", "claim review", "move reviewed", "claim testing", "move done"]);
   assert.deepEqual(dirs.story("US-1").decisions, [{ question: "Which red?", choice: "#c00", by: "agent" }]);
 });
@@ -963,7 +937,7 @@ test("a story whose implementer committed on another branch reaches an implement
   };
   const roles = { "impl:US-1": [side, picks], "impl:US-2": [side, picks] };
 
-  const { result, error, calls } = await deliver(dirs, { implementers: 2 }, roles);
+  const { result, error, calls } = await deliver(dirs, {}, roles);
 
   assert.equal(error, null);
   for (const key of ["US-1", "US-2"]) {
@@ -1070,7 +1044,7 @@ test("the run takes the pickable stories in the helper's order: one with a workt
   git(dirs.repo, "worktree", "add", "-q", "-b", "story/US-2", dirs.worktree("US-2"));
   commit(dirs.worktree("US-2"), "src/half.rs");
 
-  const { error, calls } = await deliver(dirs, { implementers: 1 });
+  const { error, calls } = await deliver(dirs);
 
   assert.equal(error, null);
   assert.deepEqual(boardLog(dirs).filter((e) => e.endsWith(" implementing")), ["claim US-2 implementing", "claim US-1 implementing"]);
@@ -1231,7 +1205,7 @@ test("after 3 failed tries the task is parked: back in the backlog, not blocked,
   const unmet = (evidence) => reviewed("fail", { unmet: { 0: evidence } });
   const roles = { "review:US-1": [unmet("Pink at src/badge.rs:1"), unmet("Still pink at src/badge.rs:1"), unmet("Pink again at src/badge.rs:2")] };
 
-  const { result, error, calls, logs } = await deliver(dirs, { implementers: 1 }, roles);
+  const { result, error, calls, logs } = await deliver(dirs, {}, roles);
 
   assert.equal(error, null);
   assert.equal(agentsOf(calls, "impl:US-1").length, 3);
@@ -1254,7 +1228,7 @@ test("without args.tries a round has 5 tries: the task is parked after its fifth
   const unmet = (evidence) => reviewed("fail", { unmet: { 0: evidence } });
   const roles = { "review:US-1": [1, 2, 3, 4, 5].map((n) => unmet(`Pink ${n} at src/badge.rs:1`)) };
 
-  const { result, error, calls, logs } = await deliver(dirs, { implementers: 1, tries: undefined }, roles);
+  const { result, error, calls, logs } = await deliver(dirs, { tries: undefined }, roles);
 
   assert.equal(error, null);
   assert.equal(agentsOf(calls, "impl:US-1").length, 5);
@@ -1295,13 +1269,14 @@ test("no courier carries story content: however long a story's text, criteria, d
   });
   const dirs = scratch(t, [story("US-1", fields([...many(1, 8), ...many(2, 8)])), story("US-2", fields([...many(1, 5), ...many(2, 5), ...many(3, 5)]))]);
 
-  const { result, error, calls } = await deliver(dirs, { implementers: 1 });
+  const { result, error, calls } = await deliver(dirs, { tests: "end" });
 
   assert.equal(error, null);
-  const roles = ["clarity", "impl", "review", "verify", "tests"];
-  for (const role of roles) {
-    const [c] = agentsOf(calls, `${role}:US-1`);
-    assert.ok(c.prompt.includes(`\`OMNI_RUN=${result.run} OMNI_ROLE=${role} OMNI_TRACK='board' omni story read US-1 --json\``), `${role}: ${c.prompt}`);
+  // The track's test author reads each done story, by its key.
+  const roles = [["clarity", "US-1", "US-1"], ["impl", "US-1", "US-1"], ["review", "US-1", "US-1"], ["verify", "US-1", "US-1"], ["tests", "track", "<key>"]];
+  for (const [role, of, key] of roles) {
+    const [c] = agentsOf(calls, `${role}:${of}`);
+    assert.ok(c.prompt.includes(`\`OMNI_RUN=${result.run} OMNI_ROLE=${role} OMNI_TRACK='board' omni story read ${key} --json\``), `${role}: ${c.prompt}`);
     assert.doesNotMatch(c.prompt, /LONG|regression test covers/, role);
   }
   const outputs = couriersOf(calls).map((c) => [c.label, String(c.output || "").length]);
@@ -1338,15 +1313,17 @@ test("no payload carries an agent's long text: whatever clarity, the council, th
     ],
     "review:US-2": [reviewed("fail", { unmet: { 0: long("evidence") }, defects: [{ text: long("defect"), files: ["src/badge.rs"], criterion: long("defect-criterion") }] })],
     "verify:US-2": [verified({ 0: long("observed") })],
-    "tests:US-2": [authored({ status: "found_defect", defects: [{ test: long("test"), observed: long("test-observed"), expected: long("test-expected") }] })],
+    "tests:track": [authored({ status: "found_defect", defects: [{ test: long("test"), observed: long("test-observed"), expected: long("test-expected") }] })],
     "impl:US-3": [{ status: "blocked", summary: long("summary") }],
-    "tests:US-4": [authored({ status: "blocked", blockers: long("blockers") })],
     final: [{ healthy: true, journeys: [long("journey")], report: long("report") }],
   };
 
-  const { result, error, calls } = await deliver(dirs, {}, roles);
+  const { result, error, calls: first } = await deliver(dirs, { tests: "now" }, roles);
+  // A run has one test author, the track's: a second run has it blocked.
+  const second = await deliver(dirs, { tests: "now" }, { "tests:track": [authored({ status: "blocked", blockers: long("blockers") })] });
+  const calls = [...first, ...second.calls];
 
-  assert.equal(error, null);
+  assert.deepEqual([error, second.error], [null, null]);
   const longest = couriersOf(calls).filter((c) => fileIn(c.prompt) !== null).map((c) => [c.label, Math.max(0, ...stringsIn(payloadOf(c)).map((x) => x.length))]);
   assert.deepEqual(longest.filter(([, n]) => n > 500), [], JSON.stringify([...longest].sort((a, b) => b[1] - a[1]).slice(0, 3)));
   assert.doesNotMatch(couriersOf(calls).map((c) => payloadIn(c.prompt) || "").join("\n"), /LONG/);
@@ -1359,14 +1336,14 @@ test("no payload carries an agent's long text: whatever clarity, the council, th
   ]) assert.ok(board.includes(JSON.stringify(long(label)).slice(1, -1)), label);
 });
 
-test("the test author ignores the story's findings: its oracle comes from the story's text, criteria, decisions and linked doc nodes only; the implementer and the reviewer still read them", { timeout: 120000 }, async (t) => {
+test("the test author ignores the tasks' findings, which say what earlier attempts got wrong, not what a task requires; the implementer and the reviewer still read them", { timeout: 120000 }, async (t) => {
   const dirs = scratch(t, [story("US-1", { criteria: [{ text: "The badge is red", human_check: false }], findings: [{ stage: "testing", text: "rebase conflict in README", files: ["README"], resolved: false }] })]);
 
-  const { error, calls } = await deliver(dirs);
+  const { error, calls } = await deliver(dirs, { tests: "end" });
 
   assert.equal(error, null);
-  const [tests] = agentsOf(calls, "tests:US-1");
-  assert.ok(tests.prompt.includes("\n- findings: ignore them, though the JSON holds them. They say what earlier attempts got wrong, not what the story requires: your oracle comes from the story's text, its criteria, its decisions and its linked doc nodes only.\n"), tests.prompt);
+  const [tests] = agentsOf(calls, "tests:track");
+  assert.ok(tests.prompt.includes(" Ignore the findings: they say what earlier attempts got wrong, not what a task requires. "), tests.prompt);
   for (const role of ["impl", "review"]) {
     const [c] = agentsOf(calls, `${role}:US-1`);
     assert.match(c.prompt, /\n- findings: each with its stage, text, files and resolved\./, role);
@@ -1488,7 +1465,7 @@ test("a check's finding quotes the end of the check's log, which the helper read
   // Fails once, on the story's first lane pass, with a log whose last line names the error; passes after.
   const fast = `n=$(cat ${count} 2>/dev/null || echo 0); echo $((n+1)) > ${count}; if [ "$n" = 0 ]; then seq 1 600; echo "FINAL-$((6*7))-ERROR at src/badge.rs"; exit 1; fi; true`;
 
-  const { result, error, calls } = await deliver(dirs, { implementers: 1, checks: { fast } });
+  const { result, error, calls } = await deliver(dirs, { checks: { fast } });
 
   assert.equal(error, null);
   const [finding] = dirs.story("US-1").findings.map((f) => f.text);
@@ -1633,7 +1610,7 @@ test("a task that covers tree nodes has every building agent read them with omni
   // Clarity and the council judge the task with a gap; the others build the one without.
   const promptsOf = (gapKey, buildKey) => [
     `clarity:${gapKey}`, `council:${gapKey}:spec`, `council:${gapKey}:code`, `council:${gapKey}:user`,
-    `impl:${buildKey}`, `review:${buildKey}`, `verify:${buildKey}`, `tests:${buildKey}`,
+    `impl:${buildKey}`, `review:${buildKey}`, `verify:${buildKey}`,
   ].map((label) => [label, agentsOf(calls, label)[0]]);
   for (const [label, c] of promptsOf("US-1", "US-2")) {
     assert.ok(c, label);
@@ -1682,141 +1659,47 @@ test("an implementer that asks a fourth question in one attempt, after the counc
   assert.deepEqual(result.council, { settled: 3, majority: 0, asked: 1 });
 });
 
-test("an implementer's slot is free once its story is implemented: with implementers 3, a fourth story starts implementing while an earlier one waits in review", { timeout: 60000 }, async (t) => {
-  const keys = ["US-1", "US-2", "US-3", "US-4"];
+test("the tasks are built one at a time, with implementers and reviewers passed too, which the notes say have no effect: of three independent tasks, every call of the first, from its claim to its landing, comes before the first call of the second, and every call of the second before the first call of the third; only their clarity checks run beside them", { timeout: 60000 }, async (t) => {
+  const keys = ["US-1", "US-2", "US-3"];
   const dirs = scratch(t, keys.map((key) => story(key)));
-  let fourthStarted;
-  const fourth = new Promise((resolve) => { fourthStarted = resolve; });
-  // The first three stories' reviewers answer once the fourth story's
-  // implementer has started, or after 5 s if it never does: with their slots
-  // held through review, it would not start before one of them ended.
-  const waiting = async (call, serial, board) => {
-    await within(fourth, 5000);
-    return reviewed("pass")(call, serial, board);
-  };
-  const roles = {
-    ...Object.fromEntries(["US-1", "US-2", "US-3"].map((key) => [`review:${key}`, [waiting]])),
-    "impl:US-4": [(call, serial) => {
-      fourthStarted();
-      return built("US-4.txt")(call, serial);
-    }],
-  };
 
-  const { result, error } = await deliver(dirs, {}, roles);
+  const { result, error, calls } = await deliver(dirs, { implementers: 3, reviewers: 3, tests: "off" });
 
   assert.equal(error, null);
-  const order = boardLog(dirs);
-  const fourthClaim = order.indexOf("claim US-4 implementing");
-  const earlier = ["US-1", "US-2", "US-3"];
-  assert.ok(fourthClaim !== -1, order.join("\n"));
-  // It started before any of the first three left review, while one was in review already.
-  for (const key of earlier) assert.ok(fourthClaim < order.indexOf(`move ${key} reviewed`), order.join("\n"));
-  assert.ok(earlier.some((key) => order.indexOf(`claim ${key} review`) < fourthClaim), order.join("\n"));
-  assert.deepEqual(keys.map((key) => dirs.story(key).status), ["done", "done", "done", "done"]);
-  assert.deepEqual(result.outcomes.map((o) => o.key).sort(), keys);
-});
-
-test("at most `implementers` stories implement at once and at most `reviewers` are in review", { timeout: 60000 }, async (t) => {
-  const keys = ["US-1", "US-2", "US-3", "US-4"];
-  const dirs = scratch(t, keys.map((key) => story(key)));
-  // An implementer and a review each take half a second, long enough for the
-  // next story's to start beside it.
-  const slow = async (call, serial, board) => {
-    await pause(500);
-    return reviewed("pass")(call, serial, board);
-  };
-  const slowly = (key) => async (call, serial) => {
-    await pause(500);
-    return built(`${key}.txt`)(call, serial);
-  };
-
-  const { result, error } = await deliver(dirs, { implementers: 2, reviewers: 1 }, Object.fromEntries(keys.flatMap((key) => [[`review:${key}`, [slow]], [`impl:${key}`, [slowly(key)]]])));
-
-  assert.equal(error, null);
-  assert.deepEqual([peakIn(dirs, "implementing", ["implemented"]), peakIn(dirs, "review", ["reviewed", "backlog"])], [2, 1]);
-  assert.deepEqual(keys.map((key) => dirs.story(key).status), ["done", "done", "done", "done"]);
-  assert.deepEqual(result.outcomes.map((o) => o.key).sort(), keys);
-});
-
-test("a story its review sends back stays in review, its files busy, until an implementer slot is free, takes that slot ahead of new claims, and only then goes back to the backlog and is claimed again, back to back: a story planned on its files is claimed only once it is done", { timeout: 60000 }, async (t) => {
-  const dirs = scratch(t, [
-    story("US-1", { priority: 1, files_planned: ["src/badge.rs"] }),
-    story("US-2", { files_planned: ["src/a.rs"] }),
-    story("US-3", { files_planned: ["src/b.rs"] }),
-    story("US-5", { priority: 2, files_planned: ["src/badge.rs"] }),
-  ]);
-  let meanwhile = null;
-  const roles = {
-    "impl:US-1": [built("src/badge.rs"), built("src/badge.rs")],
-    "review:US-1": [reviewed("fail", { defects: [{ text: "The badge is pink", files: ["src/badge.rs"], criterion: "" }] }), reviewed("pass")],
-    // US-2 holds the one slot until US-1 has its finding, and a second more
-    // for US-1 to go back to the backlog, which it does not while it waits.
-    "impl:US-2": [async (call, serial) => {
-      for (let i = 0; i < 400 && !(await serial(() => (dirs.story("US-1").findings || []).length > 0)); i++) await pause(50);
-      for (let i = 0; i < 20 && (await serial(() => dirs.story("US-1").status)) !== "backlog"; i++) await pause(50);
-      meanwhile = await serial(() => dirs.story("US-1").status);
-      return built("src/a.rs")(call, serial);
-    }],
-  };
-
-  const { error } = await deliver(dirs, { implementers: 1 }, roles);
-
-  assert.equal(error, null);
-  const order = boardLog(dirs);
-  assert.equal(meanwhile, "review");
-  assert.deepEqual(order.filter((e) => e.startsWith("claim US-1 ") || e.startsWith("move US-1 ")), [
-    "claim US-1 implementing", "move US-1 implemented", "claim US-1 review", "move US-1 backlog",
-    "claim US-1 implementing", "move US-1 implemented", "claim US-1 review", "move US-1 reviewed",
-    "claim US-1 testing", "move US-1 done",
-  ]);
-  const back = order.indexOf("move US-1 backlog");
-  assert.ok(order.indexOf("move US-2 implemented") < back, order.join("\n"));
-  assert.equal(order.slice(back + 1).find((e) => e.endsWith(" implementing")), "claim US-1 implementing", order.join("\n"));
-  assert.ok(order.indexOf("claim US-3 implementing") > order.lastIndexOf("claim US-1 implementing"), order.join("\n"));
-  assert.ok(order.indexOf("claim US-5 implementing") > order.indexOf("move US-1 done"), order.join("\n"));
-  assert.equal(peakIn(dirs, "implementing", ["implemented"]), 1);
-});
-
-test("the deliver loop lists the board for the next story only once its last claim is made: of two stories planned on one file, with two implementer slots, the second is claimed once the first is done, whether that claim is slow or quick", { timeout: 120000 }, async (t) => {
-  for (const slow of [true, false]) {
-    const dirs = scratch(t, [story("US-1", { files_planned: ["shared.rs"] }), story("US-2", { files_planned: ["shared.rs"] })]);
-    // US-1's claims take 2 s on the board, as a slow courier would leave them.
-    if (slow) Object.assign(dirs.env, { FAKE_OMNI_HANG: "story claim US-1", FAKE_OMNI_HANG_MS: "2000" });
-
-    const { result, error } = await deliver(dirs, { implementers: 2 });
-
-    assert.equal(error, null);
-    const order = boardLog(dirs);
-    assert.ok(order.indexOf("claim US-2 implementing") > order.indexOf("move US-1 done"), `${slow ? "slow" : "quick"} claim:\n${order.join("\n")}`);
-    assert.equal(peakIn(dirs, "implementing", ["implemented", "backlog", "done"]), 1);
-    assert.deepEqual(result.outcomes, [{ key: "US-1", outcome: "done" }, { key: "US-2", outcome: "done" }]);
-  }
+  assert.deepEqual(result.outcomes, keys.map((key) => ({ key, outcome: "done" })));
+  // The delivery's calls, those of the clarity checks aside, and where each task's are among them.
+  const delivery = calls.filter((c) => c.phase !== "Clarity").map((c) => c.label);
+  const places = keys.map((key) => delivery.flatMap((label, at) => (label.endsWith(`:${key}`) || label.includes(`:${key}:`) ? [at] : [])));
+  assert.deepEqual(delivery.filter((label) => /^(impl|review|verify):/.test(label)), keys.flatMap((key) => [`impl:${key}`, `review:${key}`, `verify:${key}`]));
+  assert.ok(Math.max(...places[0]) < Math.min(...places[1]) && Math.max(...places[1]) < Math.min(...places[2]), delivery.join("\n"));
+  assert.ok(result.notes.includes("Tasks are built one at a time: args.implementers and args.reviewers have no effect."), result.notes.join("\n"));
 });
 
 // The script with its agent cap or its job wait set lower; the real values are pinned first.
 const capped = (values) => {
   let source = SOURCE;
   for (const [name, value] of Object.entries(values)) {
-    const real = { AGENT_CAP: 900, HARD_CAP: 960, STORY_CALLS: 90, CHECK_CALLS: 20, TESTS_CALLS: 30, JOB_WAIT: 480 }[name];
+    const real = { AGENT_CAP: 900, HARD_CAP: 960, STORY_CALLS: 90, CHECK_CALLS: 20, JOB_WAIT: 480 }[name];
     assert.ok(source.includes(`\nconst ${name} = ${real}\n`), `${name} is ${real}`);
     source = source.replace(`\nconst ${name} = ${real}\n`, `\nconst ${name} = ${value}\n`);
   }
   return source;
 };
 
-test("the run counts every agent call, couriers too, and takes a new story only while the calls made and those set aside for the stories in flight, 90 each with the new one, stay within 900", { timeout: 60000 }, async (t) => {
-  // 12 calls come before the first claim. With 60 and 15 for 900 and 60, the
-  // first two stories fit; the third would be the third in flight, past 60.
-  const source = capped({ AGENT_CAP: 60, STORY_CALLS: 15 });
+test("the run counts every agent call, couriers too, and takes a new story only while the calls made and the 90 set aside for it stay within 900", { timeout: 60000 }, async (t) => {
+  // Some 13 calls come before the first story, and a story makes 13 with the
+  // listing before it. With 62 and 30 for 900 and 90, the first two stories
+  // fit, after 13 and 26 calls; the third, after 39, does not.
+  const source = capped({ AGENT_CAP: 62, STORY_CALLS: 30, CHECK_CALLS: 1 });
   const dirs = scratch(t, [story("US-1"), story("US-2"), story("US-3")]);
 
-  const { result, error, logs } = await deliver(dirs, { implementers: 2 }, {}, { source });
+  const { result, error, logs } = await deliver(dirs, { tests: "off" }, {}, { source });
 
   assert.equal(error, null);
   assert.deepEqual(["US-1", "US-2", "US-3"].map((key) => claimsOf(dirs, key)), [["implementing", "review", "testing"], ["implementing", "review", "testing"], []]);
   assert.deepEqual(["US-1", "US-2", "US-3"].map((key) => dirs.story(key).status), ["done", "done", "backlog"]);
   assert.equal(result.capped, true);
-  assert.ok(logs.some((l) => /^The run has made \d+ agent calls, with 2 stories in flight: it takes no new story, and ends once those are done; the next run carries on$/.test(l)), logs.join("\n"));
+  assert.ok(logs.some((l) => /^The run has made \d+ agent calls: it takes no new story; the next run carries on$/.test(l)), logs.join("\n"));
 });
 
 test("a story in flight has 90 agent calls set aside: one whose lane fails three times makes more than 40 and at most 60, couriers included, now that steps that follow each other go in one call", { timeout: 120000 }, async (t) => {
@@ -1950,7 +1833,7 @@ test("the run waits for every clarity check before its report and its finish, af
   assert.ok(order.indexOf("courier:clarity-record:US-3") !== -1 && order.indexOf("courier:clarity-record:US-3") < order.indexOf("courier:finish"), order.join("\n"));
 });
 
-test("a story is taken only while the calls set aside for it, for the stories in flight and for the clarity checks in flight fit under the cap: one that fits once a check has ended waits for that, and is taken then", { timeout: 120000 }, async (t) => {
+test("a story is taken only while the calls set aside for it and for the clarity checks in flight fit under the cap: one that fits once a check has ended waits for that, and is taken then", { timeout: 120000 }, async (t) => {
   // 2 calls come before clarity, and a check makes 3. With the check of US-2 in flight, US-1 needs 7 + 30 + 10; once it has ended, 8 + 30.
   const source = capped({ AGENT_CAP: 42, STORY_CALLS: 30, CHECK_CALLS: 10 });
   const dirs = scratch(t, [story("US-1"), story("US-2")]);
@@ -2010,7 +1893,7 @@ test("prompts give the context first and the criteria and the task last, tell th
   assert.match(clarity.prompt, /\n- decisions: each a question, the choice taken, and by whom, agent or human\. They are settled: a gap one of them already settles is NOT raised again\.\n/);
   assert.match(clarity.prompt, /\n## Acceptance criteria\nThe story's 2 criteria, numbered from 0 to 1 in the order the story gives them\. A criterion with human_check true is confirmed by a human later\.\n/);
   assert.match(impl.prompt, /\n- decisions: each a question, the choice taken, and by whom, agent or human\. They are settled: build against them as if the spec said so\.\n/);
-  assert.match(impl.prompt, /Never start the stack or run the stack tests \(`make stack-tests`\)/);
+  assert.ok(impl.prompt.includes("\n- You may start the app from your worktree to look at what you built, since no other story is being built or tested at the same time. Start it with `true`, as the lane does. When the story builds or changes a screen, open that screen, in a headless browser when the machine has one, and compare it with the design boards before you return ready. Stop everything you started before you return, and confirm that nothing you started is left running. Do not run the stack tests (`make stack-tests`) or the full check command: the lane runs them on the story after the review.\n"), impl.prompt);
   assert.ok(review.prompt.includes(`See the diff with \`git -C ${dirs.worktree("US-1")} diff refs/heads/deliver/board...HEAD\``));
   assert.match(review.prompt, /\n## Acceptance criteria\nThe story's 2 criteria, numbered from 0 to 1 in the order the story gives them\. No criterion is a test obligation\.\n/);
   for (const prompt of [clarity.prompt, review.prompt]) assert.match(prompt, /You are read-only: you change no file but your result file, make no commit, and write nothing to the board\./);
@@ -2057,9 +1940,9 @@ test("a track with neither Operations nor Tables calls no docs agent, and the ru
 // ---- the agent types ------------------------------------------------------------------
 
 // One story through every role: a clarity gap the council settles, a review
-// that fails once, so that attempt 2 runs on implRetry, the lane's verifier
-// and test author, the docs agent of a track with Operations, and the final
-// check.
+// that fails once, so that attempt 2 runs on implRetry, the lane's verifier,
+// the docs agent of a track with Operations, the track's test author, which
+// adds no test, and the final check.
 async function everyRole(t, agentTypes, runtimeOpts = {}) {
   const dirs = scratch(t, [story("US-1", { criteria: [{ text: "The badge has a colour", human_check: false }] })], [], { docList: [{ id: "d-ops", kind: "html", pillar: "architecture", title: "Operations" }] });
   const quoted = vote(1, { quote: "Badges are red", source: "doc doc-spec node n1" });
@@ -2068,7 +1951,7 @@ async function everyRole(t, agentTypes, runtimeOpts = {}) {
     ...councilOf("US-1", [quoted], [vote(1)], [vote(1)]),
     "review:US-1": [reviewed("fail", { unmet: { 0: "The badge has no colour" } }), reviewed("pass")],
   };
-  const run = await deliver(dirs, agentTypes ? { agentTypes } : {}, roles, runtimeOpts);
+  const run = await deliver(dirs, { tests: "end", ...(agentTypes ? { agentTypes } : {}) }, roles, runtimeOpts);
   assert.equal(run.error, null);
   assert.equal(dirs.story("US-1").status, "done");
   // Each call by role: the label's first part, and implRetry for the
@@ -2111,7 +1994,7 @@ test("a role whose agent type is not installed runs without it: the runtime refu
   for (const refused of run.refused) assert.ok(run.calls.some((c) => c.label === refused.label && c.prompt === refused.prompt && c.agentType === undefined), refused.label);
   const lines = [notInstalled("omni-courier", "courier"), notInstalled("omni-council", "council"), notInstalled("omni-impl", "impl")];
   assert.deepEqual(run.logs.filter((l) => l.includes("is not installed")), lines);
-  assert.deepEqual(run.result.notes, lines);
+  assert.deepEqual(run.result.notes, [...lines, "The track's test author added no test: the existing tests already catch what it ranked."]);
   const report = readFileSync(run.result.report, "utf8");
   for (const line of lines) assert.equal(report.split(line).length - 1, 1, report);
 });
@@ -2197,10 +2080,9 @@ function reviewedStory(dirs, key) {
   commit(dirs.worktree(key), `${key}.txt`);
 }
 
-test("the lane runs a reviewed story's checks as jobs in the lane worktree, fast, stack_up and stack in turn; a verifier on opus runs the story there, with the seed command as this story and run; lane-clean throws away what the verifier left, and lane-land moves deliver/<slug> to the verified commit: the story is done before its test author starts, with its worktree kept for that author, and the main checkout untouched", { timeout: 120000 }, async (t) => {
+test("the lane runs a reviewed story's checks as jobs in the lane worktree, fast, stack_up and stack in turn; a verifier on opus runs the story there, with the seed command as this story and run; lane-clean throws away what the verifier left, and lane-land moves deliver/<slug> to the verified commit: the story is done, its worktree and its branch are gone, and the main checkout untouched", { timeout: 120000 }, async (t) => {
   const dirs = scratch(t, [story("US-1", { criteria: [{ text: "The badge is red", human_check: false }] })]);
   const lane = laneOf(dirs);
-  const seen = {};
   const roles = {
     "verify:US-1": [async (call, serial, d) => {
       // Left behind: an untracked file and an edit, which must not land.
@@ -2209,10 +2091,6 @@ test("the lane runs a reviewed story's checks as jobs in the lane worktree, fast
         writeFileSync(join(lane, "US-1.txt"), "edited\n");
       });
       return verified()(call, serial, d);
-    }],
-    "tests:US-1": [async (call, serial) => {
-      Object.assign(seen, await serial(() => ({ status: dirs.story("US-1").status, worktree: existsSync(dirs.worktree("US-1")), tip: git(dirs.repo, "rev-parse", "refs/heads/deliver/board").trim(), lane: git(lane, "status", "--porcelain") })));
-      return authored();
     }],
   };
   const head = git(dirs.repo, "rev-parse", "HEAD").trim();
@@ -2229,62 +2107,16 @@ test("the lane runs a reviewed story's checks as jobs in the lane worktree, fast
   assert.ok(logs.includes("US-1: lane-clean threw away 2 files the verifier left uncommitted: US-1.txt, stray.txt"), logs.join("\n"));
   const tip = git(dirs.repo, "rev-parse", "refs/heads/deliver/board").trim();
   assert.deepEqual(git(dirs.repo, "log", "--format=%s", `${head}..${tip}`).trim().split("\n"), ["feat: US-1.txt"]);
-  assert.deepEqual(seen, { status: "done", worktree: true, tip, lane: "" });
+  assert.deepEqual([dirs.story("US-1").status, git(lane, "rev-parse", "HEAD").trim(), git(lane, "status", "--porcelain")], ["done", tip, ""]);
   assert.deepEqual([git(dirs.repo, "rev-parse", "HEAD").trim(), git(dirs.repo, "rev-parse", "--abbrev-ref", "HEAD").trim(), git(dirs.repo, "status", "--porcelain")], [head, "main", ""]);
-  // Its author added no test: nothing lands after it, and its worktree goes.
-  assert.deepEqual([result.landed, result.tip, result.outcomes, result.tests, result.notes], [["US-1"], tip, [{ key: "US-1", outcome: "done" }], [{ key: "US-1", outcome: "none" }], []]);
+  assert.deepEqual([result.landed, result.tip, result.outcomes, result.notes], [["US-1"], tip, [{ key: "US-1", outcome: "done" }], [NO_TESTS]]);
   assert.deepEqual([existsSync(dirs.worktree("US-1")), git(dirs.repo, "branch", "--list", "story/US-1").trim()], [false, ""]);
   const [verify] = agentsOf(calls, "verify:US-1");
   assert.deepEqual([verify.model, verify.phase], ["opus", "Lane"]);
   assert.ok(verify.prompt.includes(`The lane worktree ${lane} holds story/US-1 rebased onto deliver/board, on a detached HEAD`), verify.prompt);
   assert.ok(verify.prompt.includes("Stay on the detached HEAD: never check out or create a branch."), verify.prompt);
-  assert.ok(verify.prompt.includes(`\n- The stack has no users until the seed runs. For a credential, run the seed command as \`OMNI_STORY=US-1 OMNI_RUN=${result.run} sh -c './seed --story'\` in ${lane}: it prints what to sign in with. Never write into the stack's database yourself.\n- A criterion about a command is checked by running that command: fast is \`true\`, stack is \`true\`, lint is \`./lint\`.\n`), verify.prompt);
+  assert.ok(verify.prompt.includes(`\n- The stack has no users until the seed runs. For a credential, run the seed command as \`OMNI_STORY=US-1 OMNI_RUN=${result.run} sh -c './seed --story'\` in ${lane}: it prints what to sign in with. Never write into the stack's database yourself.\n- The lane ran its checks on this exact tree just before you, and they passed: \`true\`, \`true\`, \`true\`. Never run them, an install or a build again. A criterion that says such a check passes is ok true, with the evidence "the lane's check passed".\n- A criterion about lint is checked by running \`./lint\`.\n`), verify.prompt);
   assert.match(verify.prompt, /You are read-only/);
-});
-
-test("a landed story's tests are written in the story's own worktree, on story/<key> at the tip of deliver/<slug>, by an author on opus in the phase Tests that is told never to use the stack; what it left uncommitted is thrown away, its check runs as a job in the lane on what it committed, with no other check, and lane-land lands the tests: their files join the story's, and the worktree and the branch are gone", { timeout: 120000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1", { criteria: [{ text: "The badge is red", human_check: false }] })]);
-  const lane = laneOf(dirs);
-  const check = "test -f badge.test && test -f US-1.txt";
-  const seen = {};
-  const roles = {
-    "tests:US-1": [async (call, serial) => {
-      const wt = worktreeIn(call.prompt);
-      await serial(() => {
-        Object.assign(seen, { wt, branch: git(wt, "rev-parse", "--abbrev-ref", "HEAD").trim(), head: git(wt, "rev-parse", "HEAD").trim(), tip: git(dirs.repo, "rev-parse", "refs/heads/deliver/board").trim() });
-        commit(wt, "badge.test");
-        // Left behind: an untracked file and an edit, which must not keep the tests from landing.
-        writeFileSync(join(wt, "stray.txt"), "stray\n");
-        writeFileSync(join(wt, "US-1.txt"), "edited\n");
-      });
-      return authored({ check, added: [{ test: "badge.test", file: "badge.test", risk: "", overlapCheck: "", sensitivity: "" }] });
-    }],
-  };
-  const head = git(dirs.repo, "rev-parse", "HEAD").trim();
-
-  const { result, error, calls, logs } = await deliver(dirs, {}, roles);
-
-  assert.equal(error, null);
-  assert.deepEqual([seen.wt, seen.branch, seen.head], [dirs.worktree("US-1"), "story/US-1", seen.tip]);
-  assert.deepEqual(jobsOf(dirs, result.run), ["fast", "stack_up", "stack"].map((name) => ({ name, key: "US-1", cmd: "true", cwd: lane })).concat([{ name: "tests", key: "US-1", cmd: check, cwd: lane }]));
-  assert.ok(logs.includes("US-1: threw away 2 files the test author left uncommitted in its worktree: US-1.txt, stray.txt"), logs.join("\n"));
-  const tip = git(dirs.repo, "rev-parse", "refs/heads/deliver/board").trim();
-  assert.deepEqual(git(dirs.repo, "log", "--format=%s", `${head}..${tip}`).trim().split("\n"), ["feat: badge.test", "feat: US-1.txt"]);
-  assert.deepEqual([existsSync(dirs.worktree("US-1")), git(dirs.repo, "branch", "--list", "story/US-1").trim()], [false, ""]);
-  assert.deepEqual([git(lane, "rev-parse", "HEAD").trim(), git(lane, "status", "--porcelain")], [tip, ""]);
-  assert.deepEqual(dirs.story("US-1").files_changed, ["US-1.txt", "badge.test"]);
-  assert.deepEqual([result.tip, result.outcomes, result.tests, result.notes], [tip, [{ key: "US-1", outcome: "done" }], [{ key: "US-1", outcome: "landed" }], []]);
-  // The story was done when its tests landed: the board gets its files, and nothing else of it.
-  const after = dirs.state().calls.map((c) => c.argv).filter((argv) => argv[0] === "story" && argv[2] === "US-1" && !["read", "list"].includes(argv[1]));
-  assert.deepEqual(after.slice(after.findIndex((argv) => argv[1] === "move" && argv.includes("done")) + 1).map((argv) => argv[1]), ["files"]);
-  const report = readFileSync(result.report, "utf8");
-  assert.ok(report.includes("\n- US-1 Story US-1: ") && report.includes("\n- US-1 Story US-1, its tests: "), report);
-  const [tests] = agentsOf(calls, "tests:US-1");
-  assert.deepEqual([tests.model, tests.phase], ["opus", "Tests"]);
-  assert.ok(tests.prompt.includes(`\n## Your worktree\n${dirs.worktree("US-1")} (branch story/US-1), at the tip of deliver/board, where the story has landed`), tests.prompt);
-  assert.ok(tests.prompt.includes("\n- Never start the stack or run the stack tests (`true`), and never run `docker compose up` or `docker compose run`: the stack is shared, and by now it may hold another story's build."), tests.prompt);
-  assert.ok(tests.prompt.includes(`\`git diff ${head}..${seen.tip}\``), tests.prompt);
-  assert.doesNotMatch(tests.prompt, /detached HEAD/);
 });
 
 test("a verifier that checked deliver/<slug> out in the lane and committed there costs the story nothing: lane-land refuses the lane it left and puts the branch back at the base, the lane goes back to the story as it was checked, and the story lands without the stray commit at its first attempt", { timeout: 120000 }, async (t) => {
@@ -2312,7 +2144,7 @@ test("a verifier that checked deliver/<slug> out in the lane and committed there
   assert.ok(logs.includes(`US-1: lane-land refused the lane as the verifier left it: the lane worktree had deliver/board checked out, not a detached HEAD: a commit there moves that branch without the compare-and-swap. deliver/board is back at the base ${base.slice(0, 7)}, from ${stray.slice(0, 7)}, and the lane is now detached; the lane goes back to the story as it was checked`), logs.join("\n"));
   const sent = stepsOf(calls).map((s) => s.name).filter((name) => name === "lane-candidate" || name === "lane-land");
   assert.deepEqual(sent.slice(0, 3), ["lane-land", "lane-candidate", "lane-land"]);
-  assert.deepEqual([dirs.story("US-1").status, result.landed, result.tip, result.outcomes, result.notes], ["done", ["US-1"], tip, [{ key: "US-1", outcome: "done" }], []]);
+  assert.deepEqual([dirs.story("US-1").status, result.landed, result.tip, result.outcomes, result.notes], ["done", ["US-1"], tip, [{ key: "US-1", outcome: "done" }], [NO_TESTS]]);
 });
 
 test("the verifier's prompt leaves out the seed and lint commands when the checks set none, and says all the same that the stack has no users until the seed runs and never to write into its database; a test obligation is the test author's: the verifier skips it, and the story lands without it judged", { timeout: 120000 }, async (t) => {
@@ -2320,17 +2152,16 @@ test("the verifier's prompt leaves out the seed and lint commands when the check
   const dirs = scratch(t, [story("US-1", { criteria })], [], { checks: { fast: "true" } });
   const roles = { "clarity:US-1": [{ testObligations: [1], gaps: [] }], "verify:US-1": [verified({ 1: "No test ran" })] };
 
-  const { result, error, calls } = await deliver(dirs, {}, roles);
+  const { result, error, calls } = await deliver(dirs, { tests: "end" }, roles);
 
   assert.equal(error, null);
   const [verify] = agentsOf(calls, "verify:US-1");
   assert.ok(verify.prompt.includes("\n- The stack has no users until the seed runs, and this run has no seed command. Never write into the stack's database yourself.\n"), verify.prompt);
   assert.doesNotMatch(verify.prompt, /seed command as|OMNI_STORY|lint|the stack is up/);
-  assert.ok(verify.prompt.includes("\n- A criterion about a command is checked by running that command: fast is `true`.\n"), verify.prompt);
+  assert.ok(verify.prompt.includes("\n- The lane ran its checks on this exact tree just before you, and they passed: `true`. Never run them, an install or a build again. A criterion that says such a check passes is ok true, with the evidence \"the lane's check passed\".\n"), verify.prompt);
   assert.equal(owedIn(verify.prompt), "Criterion 1 is a test obligation.");
-  const [author] = agentsOf(calls, "tests:US-1");
-  assert.equal(owedIn(author.prompt), "Criterion 1 is a test obligation.");
-  assert.ok(author.prompt.includes("\n## Criteria the verifier confirmed (observed values are withheld so they cannot shape your oracle)\nCriterion 0 of the story.\n"), author.prompt);
+  const [author] = agentsOf(calls, "tests:track");
+  assert.ok(author.prompt.includes("A decision whose choice reads \"treated as a test obligation: the lane's test author owns it, and the verifier skips it\" names a criterion that is a test obligation: the verifier skipped it, and it is yours."), author.prompt);
   assert.deepEqual([result.outcomes, findingsOf(dirs, "US-1")], [[{ key: "US-1", outcome: "done" }], []]);
 });
 
@@ -2408,12 +2239,12 @@ test("a design export that fails stops no task: the run notes it once, and the t
 test("no prompt needs a skill this machine may lack: the verifier opens a page with a browser tool if one is available, and the test author's policy carries the rules of writing tests itself, naming the writing-tests skill as optional", { timeout: 120000 }, async (t) => {
   const dirs = scratch(t, [story("US-1", { criteria: [{ text: "The badge is red", human_check: false }] })]);
 
-  const { error, calls } = await deliver(dirs);
+  const { error, calls } = await deliver(dirs, { tests: "end" });
 
   assert.equal(error, null);
   const [impl] = agentsOf(calls, "impl:US-1");
   const [verify] = agentsOf(calls, "verify:US-1");
-  const [tests] = agentsOf(calls, "tests:US-1");
+  const [tests] = agentsOf(calls, "tests:track");
   assert.ok(verify.prompt.includes(": call the endpoint, run the command, and for a criterion about a page, open the page: use a browser tool if one is available. Reading code is not a check."), verify.prompt);
   assert.ok(tests.prompt.includes("\nThese rules are complete. The writing-tests skill (~/.claude/skills/writing-tests/SKILL.md), where this\nmachine has it, explains them at more length; reading it is optional.\n"), tests.prompt);
   for (const rule of ["THE ORACLE TABLE: ", "Rank the rows, highest first: ", "THE INVENTORY: ", "A TEST: ", "PROVE IT GOES RED: ", "NO TARGET COUNT: "]) assert.ok(tests.prompt.includes(rule), rule);
@@ -2550,10 +2381,11 @@ test("trouble in lane-prepare that is not the story's stops the lane for the res
   assert.deepEqual([dirs.story("US-1").status, dirs.story("US-1").holder, dirs.story("US-1").blocked, dirs.story("US-1").findings || []], ["reviewed", null, false, []]);
   assert.deepEqual([claimsOf(dirs, "US-1"), claimsOf(dirs, "US-2"), dirs.story("US-2").status], [["testing"], [], "reviewed"]);
   assert.match(result.lane, /^lane-prepare found trouble that is not the story's: /);
-  assert.deepEqual(result.outcomes.map((o) => [o.key, o.outcome]).sort(), [["US-1", "lane_stopped"], ["US-2", "reviewed"]]);
+  // US-2 is not taken once the lane has stopped, so it has no outcome.
+  assert.deepEqual(result.outcomes.map((o) => [o.key, o.outcome]), [["US-1", "lane_stopped"]]);
 });
 
-test("a check that fails on the story runs once more on the base, deliver/<slug> without it: passing there, the story uses an attempt with a finding that quotes the end of the check's log, and the lane goes on; the stack is not rebuilt, since the story's build never reached it", { timeout: 120000 }, async (t) => {
+test("a check that fails on the story runs once more on the base, deliver/<slug> without it: passing there, the story uses an attempt with a finding that quotes the end of the check's log, and the lane goes on; the stack is neither reset nor stopped after that turn, which never started it", { timeout: 120000 }, async (t) => {
   const dirs = scratch(t, [story("US-1")]);
   const fast = "if [ -f US-1.txt ]; then echo US-1.txt breaks the build; exit 1; fi";
   const roles = {
@@ -2567,11 +2399,12 @@ test("a check that fails on the story runs once more on the base, deliver/<slug>
     }],
   };
 
-  const { result, error, calls } = await deliver(dirs, { checks: { fast, stack_up: "true", stack: "true" } }, roles);
+  const { result, error, calls } = await deliver(dirs, { checks: { fast, stack_up: "true", stack: "true", stack_reset: "true", stack_down: "true" } }, roles);
 
   assert.equal(error, null);
   assert.deepEqual(findingsOf(dirs, "US-1"), [["testing", `[attempt 1] The fast check (\`${fast}\`) failed. It passes on deliver/board without the story.\n\nThe end of its output:\n\`\`\`\nUS-1.txt breaks the build\n\`\`\``, [], true]]);
-  assert.deepEqual(jobsOf(dirs, result.run).map((j) => j.name), ["fast", "fast", "fast", "stack_up", "stack"]);
+  // The one stack_reset is the one before the run's first stack_up.
+  assert.deepEqual(jobsOf(dirs, result.run).map((j) => j.name), ["fast", "fast", "fast", "stack_reset", "stack_up", "stack", "stack_down"]);
   assert.equal(agentsOf(calls, "courier:lane-base:US-1").length, 1);
   assert.deepEqual([dirs.story("US-1").status, result.lane, questions(dirs)], ["done", null, []]);
 });
@@ -2604,7 +2437,7 @@ test("a verifier that could not exercise its task for a cause outside the task's
   const dirs = scratch(t, [story("US-1", { criteria: [{ text: "The badge is red", human_check: false }] }), story("US-2")]);
   const roles = { "verify:US-1": [envBlocked("The browser session is gone: every page redirects to /login")] };
 
-  const { result, error, calls } = await deliver(dirs, { implementers: 1 }, roles);
+  const { result, error, calls } = await deliver(dirs, {}, roles);
 
   assert.equal(error, null);
   const [verify] = agentsOf(calls, "verify:US-1");
@@ -2639,23 +2472,6 @@ test("a second task whose verifier is blocked by the environment stops the lane 
   assert.deepEqual([result.lane, result.notes.filter((n) => n.startsWith("The lane stopped on "))], [why, [`The lane stopped on ${second}: ${why}.`]]);
 });
 
-test("after a lane failure the lane worktree goes back to the tip, and the stack, which holds the story's build after its stack_up, is rebuilt there as a job; the verifier's unmet criterion uses an attempt", { timeout: 120000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1", { criteria: [{ text: "The badge is red", human_check: false }] })]);
-  const stackUp = "git rev-parse HEAD >> ../stack.log";
-  const roles = { "verify:US-1": [verified({ 0: "It is pink" })] };
-  const start = git(dirs.repo, "rev-parse", "HEAD").trim();
-
-  const { result, error } = await deliver(dirs, { checks: { fast: "true", stack_up: stackUp, stack: "true" } }, roles);
-
-  assert.equal(error, null);
-  assert.deepEqual(findingsOf(dirs, "US-1"), [["testing", '[attempt 1] Criterion not met when run: "The badge is red". It is pink', [], true]]);
-  assert.deepEqual(jobsOf(dirs, result.run).map((j) => j.name), ["fast", "stack_up", "stack", "rebuild", "fast", "stack_up", "stack"]);
-  const built = readFileSync(join(dirs.root, "app-stories", "stack.log"), "utf8").trim().split("\n");
-  assert.equal(built.length, 3);
-  assert.deepEqual([git(dirs.repo, "log", "-1", "--format=%s", built[0]).trim(), built[1], built[2]], ["feat: US-1.txt", start, git(dirs.repo, "rev-parse", "refs/heads/deliver/board").trim()]);
-  assert.equal(dirs.story("US-1").status, "done");
-});
-
 test("a job runs to its end however long it takes: job-wait is sent again while the job runs, each wait within a courier's Bash call; the real wait is 480 s", { timeout: 120000 }, async (t) => {
   const source = capped({ JOB_WAIT: 1 });
   const dirs = scratch(t, [story("US-1")]);
@@ -2686,66 +2502,12 @@ test("a lane agent that returns nothing is asked again after 30 s and after 2 mi
   assert.deepEqual([git(lane, "rev-parse", "HEAD").trim(), git(lane, "status", "--porcelain")], [git(dirs.repo, "rev-parse", "refs/heads/deliver/board").trim(), ""]);
 });
 
-test("a test author's question goes to the council, which reads the story's worktree: settled, the author runs again with the decision and its tests land; not settled, it opens a thread that names the story and is not linked from it, since the story is done, and the tests are dropped", { timeout: 120000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1"), story("US-2")]);
-  const asks = (question) => authored({ status: "needs_decision", question, options: ["Yes", "No"], recommendation: "No" });
-  const quoted = vote(1, { quote: "Badges blink", source: "doc doc-spec node n1" });
-  const roles = {
-    "tests:US-1": [asks("Does the badge blink?"), testsIn("badge.test")],
-    "tests:US-2": [asks("Does the count wrap?")],
-    ...councilOf("US-1", [quoted], [vote(1)], [vote(1)]),
-    ...councilOf("US-2", [vote(1)], [vote(2)], [vote(0)]),
-  };
-
-  const { result, error, calls } = await deliver(dirs, {}, roles);
-
-  assert.equal(error, null);
-  const authors = agentsOf(calls, "tests:US-1");
-  assert.equal(authors.length, 2);
-  assert.deepEqual(dirs.story("US-1").decisions, [{ question: "Does the badge blink?", choice: "Yes (council: \"Badges blink\" (doc doc-spec node n1))", by: "agent" }]);
-  assert.match(lineAfter(authors[1].prompt, "## Your task now\n"), /^An earlier session stopped to ask a question, which the story's decisions now settle\. What it committed is in your worktree: /);
-  for (const c of agentsOf(calls, "council:US-1:code")) assert.ok(c.prompt.includes(`You read the code, and nothing else: the story's worktree ${dirs.worktree("US-1")}.`), c.prompt);
-  const [asked] = questions(dirs);
-  assert.deepEqual([questions(dirs).length, asked.title], [1, "US-2: Does the count wrap?"]);
-  assert.match(asked.posts[0].body, /\nAsked by the test author\.\n/);
-  assert.deepEqual(result.outcomes.map((o) => [o.key, o.outcome]).sort(), [["US-1", "done"], ["US-2", "done"]]);
-  const note = `US-2 landed without regression tests: the test author asked a question the council did not settle (thread ${asked.id}).`;
-  assert.deepEqual([result.tests, result.notes], [[{ key: "US-1", outcome: "landed" }, { key: "US-2", outcome: "dropped", detail: note.slice("US-2 landed without regression tests: ".length, -1) }], [note]]);
-  // The board lets nothing be linked from a story that is done, nor is it blocked.
-  assert.deepEqual([dirs.story("US-2").status, dirs.story("US-2").blocked, dirs.story("US-2").links], ["done", false, []]);
-  assert.equal(dirs.state().calls.filter((c) => c.argv[0] === "story" && (c.argv[1] === "edit" || c.argv[1] === "block")).length, 0);
-  assert.deepEqual([existsSync(dirs.worktree("US-1")), existsSync(dirs.worktree("US-2")), git(dirs.repo, "branch", "--list", "story/*").trim()], [false, false, ""]);
-  assert.deepEqual(result.council, { settled: 1, majority: 0, asked: 1 });
-});
-
-test("in a track with a behaviour tree, a test author's question the council cannot settle is asked on its node without blocking: the landed task stays done, its tests are dropped, and the note names the question", { timeout: 120000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1")], [], tree());
-  const roles = {
-    "tests:US-1": [authored({ status: "needs_decision", question: "Does the count wrap?", options: ["Yes", "No"], recommendation: "No", node: "n2" })],
-    ...councilOf("US-1", [vote(1)], [vote(2)], [vote(0)]),
-  };
-
-  const { result, error } = await deliver(dirs, {}, roles);
-
-  assert.equal(error, null);
-  const [asked] = dirs.state().behaviour.questions;
-  assert.deepEqual([dirs.state().behaviour.questions.length, asked.node_id, asked.state], [1, "n2", "open"]);
-  assert.match(asked.question, /^Does the count wrap\?/);
-  assert.deepEqual(questions(dirs), []);
-  assert.deepEqual(result.outcomes, [{ key: "US-1", outcome: "done" }]);
-  assert.deepEqual([dirs.story("US-1").status, dirs.story("US-1").blocked], ["done", false]);
-  assert.deepEqual(result.tests.map((x) => [x.key, x.outcome]), [["US-1", "dropped"]]);
-  assert.equal(result.notes.length, 1);
-  assert.ok(result.notes[0].startsWith("US-1 landed without regression tests: ") && result.notes[0].includes(asked.id), result.notes[0]);
-  assert.deepEqual(result.council, { settled: 0, majority: 0, asked: 1 });
-});
-
 test("agents that return nothing for 3 stories in a row stop the run taking stories, with no thread and one note that names the 3 stories; each story goes back with no attempt used, not blocked", { timeout: 120000 }, async (t) => {
   const keys = ["US-1", "US-2", "US-3", "US-4"];
   const dirs = scratch(t, keys.map((key) => story(key)));
   const roles = Object.fromEntries(keys.map((key) => [`impl:${key}`, [null, null, null]]));
 
-  const { result, error, logs } = await deliver(dirs, { implementers: 1 }, roles);
+  const { result, error, logs } = await deliver(dirs, {}, roles);
 
   assert.equal(error, null);
   assert.deepEqual(questions(dirs), []);
@@ -2762,7 +2524,7 @@ test("an agent that returns something ends the row: two stories sent back for no
   const dirs = scratch(t, keys.map((key) => story(key)));
   const roles = Object.fromEntries(["US-1", "US-2", "US-4"].map((key) => [`impl:${key}`, [null, null, null]]));
 
-  const { result, error } = await deliver(dirs, { implementers: 1 }, roles);
+  const { result, error } = await deliver(dirs, {}, roles);
 
   assert.equal(error, null);
   assert.deepEqual([result.halted, questions(dirs)], [null, []]);
@@ -2782,7 +2544,7 @@ test("a job is stopped when the lane throws: a story whose job-wait courier fail
   // The start waits a second for its job, so that the job-wait after it is sent.
   const source = capped({ JOB_WAIT: 1 });
 
-  const { result, error, calls } = await deliver(dirs, { implementers: 1, checks: { fast } }, {}, { fault, source });
+  const { result, error, calls } = await deliver(dirs, { checks: { fast } }, {}, { fault, source });
 
   assert.equal(error, null);
   const other = victim === "US-1" ? "US-2" : "US-1";
@@ -2867,7 +2629,7 @@ test("a rebase the implementer left in progress in the story's worktree is the s
     }],
   };
 
-  const { result, error, calls } = await deliver(dirs, { implementers: 1 }, roles);
+  const { result, error, calls } = await deliver(dirs, {}, roles);
 
   assert.equal(error, null);
   const wt = dirs.worktree("US-1");
@@ -2931,7 +2693,7 @@ test("a story whose stack check fails leaves its migration in the stack: with st
     return { status: "ready", summary: "Fixed.", decisions: [], commits: [] };
   }] };
 
-  const { result, error } = await deliver(dirs, { implementers: 1, checks: { fast: "true", stack_up: STACK_UP, stack, stack_reset: "rm -f ../db" } }, roles);
+  const { result, error } = await deliver(dirs, { checks: { fast: "true", stack_up: STACK_UP, stack, stack_reset: "rm -f ../db" } }, roles);
 
   assert.equal(error, null);
   assert.deepEqual(findingsOf(dirs, "US-1"), [["testing", `[attempt 1] The stack check (\`${stack}\`) failed. It passes on deliver/board without the story.\n\nThe end of its output:\n\`\`\`\nUS-1 breaks the stack tests\n\`\`\``, [], true]]);
@@ -2943,7 +2705,7 @@ test("without stack_reset, a story whose migration stays in the stack stops the 
   const dirs = scratch(t, [story("US-1"), story("US-2")]);
   const stack = 'if [ -f migrations/US-1.sql ]; then echo "US-1 breaks the stack tests"; exit 1; fi';
 
-  const { result, error } = await deliver(dirs, { implementers: 1, checks: { fast: "true", stack_up: STACK_UP, stack } }, { "impl:US-1": [built("migrations/US-1.sql")] });
+  const { result, error } = await deliver(dirs, { checks: { fast: "true", stack_up: STACK_UP, stack } }, { "impl:US-1": [built("migrations/US-1.sql")] });
 
   assert.equal(error, null);
   assert.equal(result.lane, "the stack check failed on it, and the stack_up check on deliver/board without it");
@@ -2952,16 +2714,23 @@ test("without stack_reset, a story whose migration stays in the stack stops the 
   assert.deepEqual(questions(dirs), []);
 });
 
-test("a story the verifier fails leaves its migration in the stack: with stack_reset, the rebuild at the tip resets the stack first, so the next pass of the lane is clean, and both stories land", { timeout: 120000 }, async (t) => {
+test("a story the verifier fails leaves its migration in the stack: with stack_reset, the lane resets the stack after the failure and starts none, so the stack_up of the story's next attempt, which dropped the migration, passes, and both stories land", { timeout: 120000 }, async (t) => {
   // US-2 waits for US-1, whose stack_up is the run's first, after a stack_reset.
   const dirs = scratch(t, [story("US-1", { criteria: [{ text: "The badge is red", human_check: false }] }), story("US-2", { blocked_by: ["US-1"] })]);
-  const roles = { "impl:US-1": [built("migrations/US-1.sql")], "verify:US-1": [verified({ 0: "It is pink" })] };
+  const roles = { "impl:US-1": [built("migrations/US-1.sql"), async (call, serial) => {
+    await serial(() => {
+      const wt = worktreeIn(call.prompt);
+      git(wt, "rm", "-q", "migrations/US-1.sql");
+      commit(wt, "src/US-1.rs");
+    });
+    return { status: "ready", summary: "Fixed.", decisions: [], commits: [] };
+  }], "verify:US-1": [verified({ 0: "It is pink" })] };
 
-  const { result, error, logs } = await deliver(dirs, { implementers: 1, checks: { fast: "true", stack_up: STACK_UP, stack: "true", stack_reset: "rm -f ../db" } }, roles);
+  const { result, error } = await deliver(dirs, { checks: { fast: "true", stack_up: STACK_UP, stack: "true", stack_reset: "rm -f ../db" } }, roles);
 
   assert.equal(error, null);
-  assert.deepEqual(jobsOf(dirs, result.run).filter((j) => j.key === "US-1").map((j) => j.name).slice(0, 6), ["fast", "stack_reset", "stack_up", "stack", "stack_reset", "rebuild"]);
-  assert.ok(logs.includes("US-1: the stack is rebuilt from deliver/board"), logs.join("\n"));
+  assert.deepEqual(jobsOf(dirs, result.run).filter((j) => j.key === "US-1").map((j) => j.name), ["fast", "stack_reset", "stack_up", "stack", "stack_reset", "fast", "stack_up", "stack"]);
+  assert.deepEqual(findingsOf(dirs, "US-1"), [["testing", '[attempt 1] Criterion not met when run: "The badge is red". It is pink', [], true]]);
   assert.deepEqual([result.lane, result.outcomes.map((o) => [o.key, o.outcome]).sort()], [null, [["US-1", "done"], ["US-2", "done"]]]);
 });
 
@@ -2971,7 +2740,7 @@ test("what a stopped run left on the stack costs the next run's first story noth
   const leftover = join(dirs.root, "leftover-migration");
   writeFileSync(leftover, "");
 
-  const { result, error } = await deliver(dirs, { implementers: 1, checks: { stack_up: `test ! -e ${leftover}`, stack_reset: `rm -f ${leftover}` } });
+  const { result, error } = await deliver(dirs, { checks: { stack_up: `test ! -e ${leftover}`, stack_reset: `rm -f ${leftover}` } });
 
   assert.equal(error, null);
   const names = jobsOf(dirs, result.run).map((j) => j.name);
@@ -2980,62 +2749,37 @@ test("what a stopped run left on the stack costs the next run's first story noth
   assert.deepEqual(boardLog(dirs).filter((e) => e.endsWith(" backlog")), []);
 });
 
-test("a test author's check that leaves a file behind in the lane costs its tests nothing: lane-clean runs after the check, in one call with lane-land, and the tests land", { timeout: 120000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const roles = { "tests:US-1": [testsIn("badge.test", "echo report > junit.xml")] };
+test("the stack a lane turn started is stopped at that turn's end: with stack_down set, it runs as the last job of each task's turn, the one its verifier sends back too, and nothing is built between two turns", { timeout: 120000 }, async (t) => {
+  // US-2 waits for US-1, so the turns come in one order.
+  const dirs = scratch(t, [story("US-1", { criteria: [{ text: "The badge is red", human_check: false }] }), story("US-2", { blocked_by: ["US-1"] })]);
+  const roles = { "verify:US-1": [verified({ 0: "It is pink" })] };
 
-  const { result, error, logs } = await deliver(dirs, {}, roles);
+  const { result, error, calls } = await deliver(dirs, { tests: "off", checks: { fast: "true", stack_up: "true", stack: "true", stack_down: "true" } }, roles);
 
   assert.equal(error, null);
-  assert.ok(logs.includes("US-1: lane-clean threw away 1 file the test author's check left: junit.xml"), logs.join("\n"));
-  assert.deepEqual([git(dirs.repo, "log", "-1", "--format=%s", "refs/heads/deliver/board").trim(), result.outcomes, result.tests, findingsOf(dirs, "US-1"), result.notes], ["feat: badge.test", [{ key: "US-1", outcome: "done" }], [{ key: "US-1", outcome: "landed" }], [], []]);
+  // The implementer starts the app the way the lane does, never by a command of its own choosing.
+  assert.ok(agentsOf(calls, "impl:US-1")[0].prompt.includes("Start it with `true`, as the lane does, and stop it with `true`. "));
+  // US-1's turn that failed, its turn that landed, and US-2's.
+  const turns = ["US-1", "US-1", "US-2"].flatMap((key) => ["fast", "stack_up", "stack", "stack_down"].map((name) => [key, name]));
+  assert.deepEqual(jobsOf(dirs, result.run).map((j) => [j.key, j.name]), turns);
+  assert.deepEqual(findingsOf(dirs, "US-1"), [["testing", '[attempt 1] Criterion not met when run: "The badge is red". It is pink', [], true]]);
+  assert.deepEqual(["US-1", "US-2"].map((key) => dirs.story(key).status), ["done", "done"]);
 });
 
-test("tests whose check comes out red in the lane get their author once more, in its worktree, told why and where the check's output is, and the lane goes back to the tip meanwhile: tests it fixes land", { timeout: 120000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const lane = laneOf(dirs);
-  const check = "test -f fixed.test || { echo badge.test fails; exit 1; }";
-  const seen = {};
-  const roles = { "tests:US-1": [testsIn("badge.test", check), async (call, serial) => {
-    Object.assign(seen, await serial(() => ({ lane: git(lane, "rev-parse", "HEAD").trim(), tip: git(dirs.repo, "rev-parse", "refs/heads/deliver/board").trim(), mine: git(worktreeIn(call.prompt), "log", "-1", "--format=%s").trim() })));
-    return testsIn("fixed.test", check)(call, serial);
-  }] };
-  const head = git(dirs.repo, "rev-parse", "HEAD").trim();
+test("on a track with a test rig the tester starts and stops what the story needs: the lane runs fast only, the verifier is given the rig, and stack_down runs once more after it", { timeout: 120000 }, async (t) => {
+  const docList = [{ id: "d-rig", kind: "html", pillar: "architecture", title: "Test rig" }];
+  const dirs = scratch(t, [story("US-1")], [], { docList });
 
-  const { result, error, calls } = await deliver(dirs, {}, roles);
+  // A stack_up or stack the lane ran would fail the story.
+  const { result, error, calls } = await deliver(dirs, { tests: "off", checks: { fast: "true", stack_up: "false", stack: "false", stack_down: "true" } });
 
   assert.equal(error, null);
-  const authors = agentsOf(calls, "tests:US-1");
-  assert.equal(authors.length, 2);
-  const log = join(dirs.repo, ".omni", "runs", result.run, "jobs", "US-1-tests-1.log");
-  assert.equal(between(authors[1].prompt, "## Your task now\n", "\nReturn raw structured data only."), `An earlier session committed tests in your worktree, and they did not land on deliver/board: their check \`${check}\` failed: its output is in ${log}.\nThe story itself has landed. Fix the tests, never the production code, so that they land: for a check that failed, read the end of its output and make the check pass; for a rebase conflict, rebase story/US-1 onto deliver/board and resolve it in your tests. Commit the fix, and return the result with the check.`);
-  assert.equal(readFileSync(log, "utf8"), "badge.test fails\n");
-  // Asked again, the author found the lane back at the tip, and its own commit where it left it.
-  assert.deepEqual([seen.lane, seen.mine], [seen.tip, "feat: badge.test"]);
-  assert.deepEqual(git(dirs.repo, "log", "--format=%s", `${head}..refs/heads/deliver/board`).trim().split("\n"), ["feat: fixed.test", "feat: badge.test", "feat: US-1.txt"]);
-  assert.deepEqual([result.outcomes, result.tests, findingsOf(dirs, "US-1"), result.notes], [[{ key: "US-1", outcome: "done" }], [{ key: "US-1", outcome: "landed" }], [], []]);
-});
-
-test("tests whose check is still red after their author is asked once more are dropped: the story stays done with no finding, its worktree and branch go, the lane is back at the tip, and the report notes that it landed without regression tests", { timeout: 120000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const check = "echo the badge test fails; exit 1";
-  // Asked once more, the author gives no check: it is held to the one it gave before.
-  const roles = { "tests:US-1": [testsIn("badge.test", check), testsIn("badge2.test", "")] };
-  const head = git(dirs.repo, "rev-parse", "HEAD").trim();
-
-  const { result, error, calls } = await deliver(dirs, {}, roles);
-
-  assert.equal(error, null);
-  assert.equal(agentsOf(calls, "tests:US-1").length, 2);
-  assert.deepEqual(git(dirs.repo, "log", "--format=%s", `${head}..refs/heads/deliver/board`).trim(), "feat: US-1.txt");
-  const log = join(dirs.repo, ".omni", "runs", result.run, "jobs", "US-1-tests-2.log");
-  const why = `their check \`${check}\` failed: its output is in ${log}, after the author was asked once more`;
-  const note = `US-1 landed without regression tests: ${why}.`;
-  assert.deepEqual([result.outcomes, result.tests, findingsOf(dirs, "US-1"), result.notes], [[{ key: "US-1", outcome: "done" }], [{ key: "US-1", outcome: "dropped", detail: why }], [], [note]]);
-  assert.ok(readFileSync(result.report, "utf8").includes(`\n${note}\n`), readFileSync(result.report, "utf8"));
-  const lane = laneOf(dirs);
-  assert.deepEqual([git(lane, "rev-parse", "HEAD").trim(), git(lane, "status", "--porcelain"), dirs.story("US-1").status], [git(dirs.repo, "rev-parse", "refs/heads/deliver/board").trim(), "", "done"]);
-  assert.deepEqual([existsSync(dirs.worktree("US-1")), git(dirs.repo, "branch", "--list", "story/US-1").trim()], [false, ""]);
+  assert.deepEqual(jobsOf(dirs, result.run).map((j) => j.name), ["fast", "stack_down"]);
+  const [verify] = agentsOf(calls, "verify:US-1");
+  assert.match(verify.prompt, /The track has a test rig: read it with `[^`]*doc read d-rig`/);
+  assert.doesNotMatch(verify.prompt, /the stack is up|`false`/);
+  assert.match(agentsOf(calls, "impl:US-1")[0].prompt, /Start it with the commands the track's test rig gives: read it with `[^`]*doc read d-rig`\. /);
+  assert.equal(dirs.story("US-1").status, "done");
 });
 
 test("a lane that is dirty when lane-land runs, from something an agent left running, is refused as the lane's state: the lane goes back to the story as it was checked, and the story lands at its first attempt", { timeout: 120000 }, async (t) => {
@@ -3067,145 +2811,7 @@ test("a lane that is dirty when lane-land runs, from something an agent left run
   assert.equal(error, null);
   assert.deepEqual(git(dirs.repo, "log", "--format=%s", `${head}..refs/heads/deliver/board`).trim(), "feat: US-1.txt");
   assert.ok(logs.includes("US-1: lane-land refused the lane as the verifier left it: the lane worktree has uncommitted changes in 1 file (late.log): what lands must be what was checked, so lane-clean it and check it again; the lane goes back to the story as it was checked"), logs.join("\n"));
-  assert.deepEqual([result.outcomes, findingsOf(dirs, "US-1"), result.notes], [[{ key: "US-1", outcome: "done" }], [], []]);
-});
-
-test("defects the test author's tests find after the story has landed open no thread and send nothing back: the story stays done with no finding and no attempt used, its tests are dropped, and one note names the story with every failing test, what was observed and what was expected, in the report", { timeout: 120000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const roles = { "tests:US-1": [authored({ status: "found_defect", defects: [{ test: "badge_is_red", observed: "pink", expected: "red" }, { test: "badge_shows_count", observed: "0", expected: "3" }] })] };
-
-  const { result, error, calls } = await deliver(dirs, {}, roles);
-
-  assert.equal(error, null);
-  assert.deepEqual(questions(dirs), []);
-  assert.deepEqual([dirs.story("US-1").status, dirs.story("US-1").blocked, dirs.story("US-1").links, findingsOf(dirs, "US-1")], ["done", false, [], []]);
-  assert.deepEqual([agentsOf(calls, "impl:US-1").length, timeline(dirs, "US-1").slice(-1), stepsNamed(calls, "rework").length, stepsNamed(calls, "finding").length], [1, ["move done"], 0, 0]);
-  assert.equal(dirs.state().calls.filter((c) => c.argv[0] === "story" && (c.argv[1] === "edit" || c.argv[1] === "block")).length, 0);
-  assert.deepEqual(dirs.story("US-1").decisions, []);
-  assert.deepEqual([result.outcomes, result.tests.map((o) => [o.key, o.outcome])], [[{ key: "US-1", outcome: "done" }], [["US-1", "dropped"]]]);
-  assert.equal(result.notes.length, 1, result.notes.join("\n"));
-  const [note] = result.notes;
-  assert.equal(note, "US-1 landed without regression tests: its tests found 2 defects in it: the test badge_is_red, observed: pink, expected: red; the test badge_shows_count, observed: 0, expected: 3.");
-  assert.ok(readFileSync(result.report, "utf8").includes(`\n${note}\n`), readFileSync(result.report, "utf8"));
-  assert.deepEqual([existsSync(dirs.worktree("US-1")), git(dirs.repo, "branch", "--list", "story/US-1").trim()], [false, ""]);
-});
-
-test("a test author that is blocked opens no thread and does not block the story, and one that returns nothing is asked again after 30 s and after 2 minutes: either way the story stays done and its tests are dropped, and the report's note names the story with the blocked author's reason", { timeout: 120000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1"), story("US-2")]);
-  const roles = { "tests:US-1": [authored({ status: "blocked", blockers: "No test runner for the badge." })], "tests:US-2": [null, null, null] };
-
-  const { result, error, calls, sleeps } = await deliver(dirs, {}, roles);
-
-  assert.equal(error, null);
-  assert.deepEqual(questions(dirs), []);
-  assert.deepEqual(["US-1", "US-2"].map((key) => [dirs.story(key).status, dirs.story(key).blocked, dirs.story(key).links, dirs.story(key).findings || []]), [["done", false, [], []], ["done", false, [], []]]);
-  assert.deepEqual([agentsOf(calls, "tests:US-2").length, sleeps], [3, [30, 120]]);
-  assert.deepEqual(result.tests.map((o) => [o.key, o.outcome]), [["US-1", "dropped"], ["US-2", "dropped"]]);
-  const blocked = result.notes.filter((n) => n.startsWith("US-1 "));
-  assert.equal(blocked.length, 1, result.notes.join("\n"));
-  assert.match(blocked[0], /^US-1 landed without regression tests: .*No test runner for the badge\./);
-  assert.doesNotMatch(blocked[0], /\[object Object\]/);
-  assert.ok(readFileSync(result.report, "utf8").includes(`\n${blocked[0]}\n`), readFileSync(result.report, "utf8"));
-  assert.ok(result.notes.includes("US-2 landed without regression tests: the test author returned nothing, 3 times."), result.notes.join("\n"));
-  assert.deepEqual([existsSync(dirs.worktree("US-1")), existsSync(dirs.worktree("US-2")), result.halted], [false, false, null]);
-});
-
-test("a story's tests are written outside the lane's lock, one author at a time: the next story is tested and lands while the first story's author still writes, whose tests then land on the tip that moved; the second author starts once those have landed, from a worktree that holds them and with their names in its prompt; and the run's report waits for the last tests", { timeout: 120000 }, async (t) => {
-  // US-2 waits on US-1, so it reaches the lane only once the author of US-1 is at work.
-  const dirs = scratch(t, [story("US-1"), story("US-2", { blocked_by: ["US-1"] })]);
-  const seen = {};
-  const roles = {
-    // The author of US-1 writes until US-2 is done, or for 30 s.
-    "tests:US-1": [async (call, serial) => {
-      for (let i = 0; i < 600 && dirs.story("US-2").status !== "done"; i++) await pause(50);
-      seen.second = dirs.story("US-2").status;
-      return testsIn("US-1.test")(call, serial);
-    }],
-    "tests:US-2": [async (call, serial) => {
-      seen.mine = await serial(() => git(worktreeIn(call.prompt), "log", "--format=%s", "-3").trim().split("\n"));
-      return testsIn("US-2.test")(call, serial);
-    }],
-  };
-  const head = git(dirs.repo, "rev-parse", "HEAD").trim();
-
-  const { result, error, calls } = await deliver(dirs, {}, roles);
-
-  assert.equal(error, null);
-  assert.deepEqual(seen, { second: "done", mine: ["feat: US-1.test", "feat: US-2.txt", "feat: US-1.txt"] });
-  assert.deepEqual(git(dirs.repo, "log", "--format=%s", `${head}..refs/heads/deliver/board`).trim().split("\n"), ["feat: US-2.test", "feat: US-1.test", "feat: US-2.txt", "feat: US-1.txt"]);
-  assert.deepEqual([result.outcomes.map((o) => [o.key, o.outcome]), result.tests, result.notes], [[["US-1", "done"], ["US-2", "done"]], [{ key: "US-1", outcome: "landed" }, { key: "US-2", outcome: "landed" }], []]);
-  assert.deepEqual(["US-1", "US-2"].map((key) => dirs.story(key).files_changed), [["US-1.txt", "US-1.test"], ["US-2.txt", "US-2.test"]]);
-  const [second] = agentsOf(calls, "tests:US-2");
-  assert.ok(second.prompt.includes("\n## Tests added earlier in this run (part of the existing suite; do not re-test what they pin)\n- [US-1] US-1.test (US-1.test)\n"), second.prompt);
-  const labels = calls.map((c) => c.label);
-  assert.ok(labels.lastIndexOf("courier:lane-clean+lane-land:US-2") < labels.indexOf("final") && labels.indexOf("final") < labels.indexOf("courier:finish"), labels.join("\n"));
-  assert.deepEqual([existsSync(dirs.worktree("US-1")), existsSync(dirs.worktree("US-2")), git(dirs.repo, "branch", "--list", "story/*").trim()], [false, false, ""]);
-});
-
-test("a story is taken only while the calls set aside for it and for the landed stories' tests in flight fit under the cap: one that fits once those tests have ended waits for them, and is taken then", { timeout: 120000 }, async (t) => {
-  // US-1 has landed after some 22 calls. US-2, which waited on it, needs 30 more, and the tests of US-1 another 30 while they are in flight: over 75 with them, under it without.
-  const source = capped({ AGENT_CAP: 75, STORY_CALLS: 30, CHECK_CALLS: 1 });
-  const dirs = scratch(t, [story("US-1"), story("US-2", { blocked_by: ["US-1"] })]);
-  const seen = {};
-  const roles = { "tests:US-1": [async (call, serial) => {
-    // Long enough for a claim of US-2, which is a list and a claim away.
-    await pause(1500);
-    Object.assign(seen, { first: dirs.story("US-1").status, claims: claimsOf(dirs, "US-2") });
-    return testsIn("US-1.test")(call, serial);
-  }] };
-
-  const { result, error, logs } = await deliver(dirs, {}, roles, { source });
-
-  assert.equal(error, null);
-  assert.deepEqual(seen, { first: "done", claims: [] });
-  assert.deepEqual([result.outcomes.map((o) => [o.key, o.outcome]), result.tests.map((o) => [o.key, o.outcome])], [[["US-1", "done"], ["US-2", "done"]], [["US-1", "landed"], ["US-2", "none"]]], logs.join("\n"));
-});
-
-test("tests still being written when the run reaches its hard cap are dropped past it: the story stays done, its worktree and branch go, nothing of the tests lands, and the report notes that it landed without regression tests", { timeout: 120000 }, async (t) => {
-  // The story has landed after some 20 calls, and its tests need 5 more: the cap falls before their landing.
-  const source = capped({ HARD_CAP: 23 });
-  const dirs = scratch(t, [story("US-1")]);
-  const head = git(dirs.repo, "rev-parse", "HEAD").trim();
-
-  const { result, error, logs } = await deliver(dirs, {}, { "tests:US-1": [testsIn("badge.test")] }, { source });
-
-  assert.equal(error, null, logs.join("\n"));
-  const why = "the run reached its agent cap of 23";
-  assert.deepEqual([result.outcomes, result.tests], [[{ key: "US-1", outcome: "done" }], [{ key: "US-1", outcome: "dropped", detail: why }]], logs.join("\n"));
-  const note = `US-1 landed without regression tests: ${why}.`;
-  assert.ok(result.notes.includes(note), result.notes.join("\n"));
-  assert.ok(readFileSync(result.report, "utf8").includes(`\n${note}\n`), readFileSync(result.report, "utf8"));
-  assert.deepEqual([existsSync(dirs.worktree("US-1")), git(dirs.repo, "branch", "--list", "story/US-1").trim()], [false, ""]);
-  const tip = git(dirs.repo, "rev-parse", "refs/heads/deliver/board").trim();
-  assert.deepEqual(git(dirs.repo, "log", "--format=%s", `${head}..${tip}`).trim(), "feat: US-1.txt");
-  const lane = laneOf(dirs);
-  assert.deepEqual([git(lane, "rev-parse", "HEAD").trim(), git(lane, "status", "--porcelain"), dirs.story("US-1").status, result.capped], [tip, "", "done", true]);
-});
-
-test("tests whose author returns after the lane has stopped for the run are dropped: they take no turn in a stopped lane, the story stays done, its worktree and branch go, and the report notes it", { timeout: 120000 }, async (t) => {
-  // The fast check fails for US-2, on the story and on the base: that stops the lane while the author of US-1 writes.
-  const dirs = scratch(t, [story("US-1"), story("US-2", { blocked_by: ["US-1"] })], [], { checks: { fast: 'test "$OMNI_STORY" != US-2', stack_up: "true", stack: "true" } });
-  // The lane has stopped once US-2, claimed for testing, is back in reviewed.
-  const stopped = () => claimsOf(dirs, "US-2").includes("testing") && dirs.story("US-2").status === "reviewed";
-  const seen = {};
-  const roles = { "tests:US-1": [async (call, serial) => {
-    for (let i = 0; i < 600 && !stopped(); i++) await pause(50);
-    seen.stopped = stopped();
-    return testsIn("US-1.test")(call, serial);
-  }] };
-  const head = git(dirs.repo, "rev-parse", "HEAD").trim();
-
-  const { result, error, calls, logs } = await deliver(dirs, {}, roles);
-
-  assert.equal(error, null, logs.join("\n"));
-  assert.equal(seen.stopped, true);
-  const why = "the lane stopped earlier in this run";
-  assert.deepEqual([result.tests, result.outcomes.map((o) => [o.key, o.outcome])], [[{ key: "US-1", outcome: "dropped", detail: why }], [["US-1", "done"], ["US-2", "lane_stopped"]]], logs.join("\n"));
-  assert.ok(result.notes.includes(`US-1 landed without regression tests: ${why}.`), result.notes.join("\n"));
-  // No turn in the lane for the tests: the only lane-prepare after the stop would have been theirs.
-  assert.deepEqual(stepsNamed(calls, "lane-prepare").map((s) => s.fields.key), ["US-1", "US-2"]);
-  assert.deepEqual([existsSync(dirs.worktree("US-1")), git(dirs.repo, "branch", "--list", "story/US-1").trim(), dirs.story("US-1").status, dirs.story("US-2").status], [false, "", "done", "reviewed"]);
-  assert.deepEqual(git(dirs.repo, "log", "--format=%s", `${head}..refs/heads/deliver/board`).trim(), "feat: US-1.txt");
+  assert.deepEqual([result.outcomes, findingsOf(dirs, "US-1"), result.notes], [[{ key: "US-1", outcome: "done" }], [], [NO_TESTS]]);
 });
 
 test("a lane stop whose release fails stops the lane all the same, with no thread, and the report notes the release", { timeout: 120000 }, async (t) => {
@@ -3249,7 +2855,7 @@ test("the run ends with the journeys check in the lane worktree, then finish get
     council: { settled: 0, majority: 0, asked: 0 },
     tries: 3,
     journeys: ["healthy: One journey spans them.", "Badge, then count: works"],
-    notes: ["The run took its storyLimit of 2 stories."],
+    notes: [NO_TESTS, "The run took its storyLimit of 2 stories."],
   });
   const posted = dirs.state().threads.find((th) => th.id === result.thread).posts;
   assert.deepEqual([posted.length, posted[0].summary, result.posted], [1, `Report of ${result.run}`, true]);
@@ -3379,6 +2985,7 @@ test("a setup run builds the task Set up the project first and alone, straight i
   // Nothing else starts before repo-open has answered.
   assert.ok(names.findIndex((n) => n === "claim US-2" || n === "clarity-pending") > at("repo-open"), names.join("\n"));
   assert.ok(agentsOf(calls, "impl:US-2")[0].prompt.includes("doc read doc-setup"));
+  assert.ok(agentsOf(calls, "impl:US-2")[0].prompt.includes("Start it with the commands the project's Setup doc gives. "));
   assert.deepEqual(result.landed, ["US-1", "US-2"]);
   assert.deepEqual([result.branch, result.tip, result.checks.fast], ["deliver/board", git(dirs.repo, "rev-parse", "refs/heads/deliver/board").trim(), "true"]);
   assert.equal(dirs.story("US-1").status, "done");
@@ -3394,6 +3001,15 @@ test("a setup task still blocked after unblock-pass is not claimed: the run repo
   assert.deepEqual([...claimsOf(dirs, "US-1"), ...claimsOf(dirs, "US-2")], []);
   assert.deepEqual(agentsOf(calls, "impl:US-1"), []);
   assert.equal(existsSync(join(dirs.repo, ".omni", "run.lock")), false);
+});
+
+test("a setup run whose setup task did not land has no branch for the track's tests: in the default tests mode it still ends cleanly", { timeout: 120000 }, async (t) => {
+  const dirs = newProject(t, [setupTask("US-1", { blocked: true }), story("US-2", { blocked_by: ["US-1"] })]);
+
+  const { result, error } = await deliver(dirs, { tests: "end" });
+
+  assert.equal(error, null);
+  assert.deepEqual(result.outcomes.map((o) => [o.key, o.outcome]), [["US-1", "waiting"]]);
 });
 
 const idle = { status: "ready", summary: "Nothing done.", decisions: [], commits: [] };
@@ -3529,7 +3145,7 @@ test("with args.tests end, the default, no test author runs per task, and a run 
   assert.deepEqual(git(dirs.repo, "log", "-1", "--format=%s", tip).trim(), "feat: track.test");
   assert.deepEqual([git(lane, "rev-parse", "HEAD").trim(), git(lane, "status", "--porcelain")], [tip, ""]);
   assert.deepEqual(jobsOf(dirs, result.run).filter((j) => j.name === "tests"), [{ name: "tests", key: "track-tests", cmd: check, cwd: lane }]);
-  assert.deepEqual([result.tip, result.tests, result.trackTests], [tip, [], { outcome: "landed", tests: 1 }]);
+  assert.deepEqual([result.tip, result.trackTests], [tip, { outcome: "landed", tests: 1 }]);
   assert.deepEqual(git(dirs.repo, "rev-parse", "refs/omni/tests/board").trim(), tip);
   const report = readFileSync(result.report, "utf8");
   assert.ok(report.includes("\n- The track's tests: "), report);
@@ -3604,4 +3220,23 @@ test("a track's test author that adds no test lands nothing: the track's tests c
   const tip = git(dirs.repo, "rev-parse", "refs/heads/deliver/board").trim();
   assert.deepEqual([result.trackTests, git(dirs.repo, "rev-parse", "refs/omni/tests/board").trim()], [{ outcome: "none" }, tip]);
   assert.ok(result.notes.includes("The track's test author added no test: the existing tests already catch what it ranked."), result.notes.join("\n"));
+});
+
+test("args.tests task, the mode that wrote each task's tests once it had landed, runs as end, and the report's notes say that the mode is gone: no test author runs per task, a run that leaves a task open writes no tests, and the run after which none is open writes the track's tests once", { timeout: 180000 }, async (t) => {
+  const dirs = scratch(t, [story("US-1"), story("US-2")]);
+  const gone = "The per-task mode of args.tests is gone: the track's regression tests are written once, at its end, as with args.tests end.";
+  const roles = { "tests:track": [async (call, serial) => {
+    await serial(() => commit(laneOf(dirs), "track.test"));
+    return authored({ check: "test -f track.test", added: [{ test: "track.test", file: "track.test", risk: "", overlapCheck: "", sensitivity: "" }] });
+  }] };
+
+  const open = await deliver(dirs, { tests: "task", storyLimit: 1 }, roles);
+  const last = await deliver(dirs, { tests: "task" }, roles);
+
+  assert.deepEqual([open.error, last.error], [null, null]);
+  assert.deepEqual([open.calls, last.calls].map((calls) => calls.filter((c) => c.label.startsWith("tests:")).map((c) => c.label)), [[], ["tests:track"]]);
+  assert.deepEqual(open.result.trackTests, { outcome: "not_due", detail: "1 task of the track is open" });
+  assert.deepEqual(open.result.notes, [gone, "The track's regression tests were not written in this run: 1 task of the track is open; they are written at the end of the first run after which none is open, or of a run with args.tests now.", "The run took its storyLimit of 1 stories."]);
+  assert.deepEqual([last.result.trackTests, last.result.notes], [{ outcome: "landed", tests: 1 }, [gone]]);
+  assert.deepEqual(["US-1", "US-2"].map((key) => [dirs.story(key).status, existsSync(dirs.worktree(key))]), [["done", false], ["done", false]]);
 });

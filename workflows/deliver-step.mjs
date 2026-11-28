@@ -204,35 +204,26 @@
 // - job-kill {id}, or {start}, the opId of a job-start whose answer never
 //   came back: id (null when that start made no job), killed, done, and once
 //   done result
-// - lane-prepare {key, clean?}: key, outcome: ready with base and candidate;
+// - lane-prepare {key}: key, outcome: ready with base and candidate;
 //   conflict with files and count; dirty with files and count (uncommitted
 //   changes, a rebase in progress or an index.lock in the story's worktree);
 //   wrong_branch with head (the branch checked out, null when detached) and
 //   commits (those not on story/<key>); missing or infra. Every outcome but
 //   ready and conflict has a reason. dirty and wrong_branch are the story's
 //   to fix, and count as an attempt; conflict does not; infra is not the
-//   story's. With clean, for the tests of a story that has landed, what is
-//   uncommitted in the worktree is thrown away first, and ready has cleaned
-//   ({discarded, count}) when there was any.
+//   story's.
 // - lane-clean {}: discarded and count: what it threw away
 // - lane-base {} and lane-reset {}: tip
 // - lane-candidate {candidate}: head; the lane worktree back at the candidate
 //   lane-prepare gave, without what an agent left there
-// - lane-land {key, base, keep?, tests?}: key, landed, with base, final, files
+// - lane-land {key, base}: key, landed, with base, final, files
 //   (how many) and removed when landed, reason when refused, and inLane true
 //   when the lane worktree's state refused it (a branch checked out,
 //   uncommitted changes, a HEAD that does not descend from the base or hold
 //   the story); refused for deliver/<slug> checked out in the lane, it puts
-//   the branch back at the base and detaches the lane. With keep, the story's
-//   worktree and branch stay, for its test author (removed false). With
-//   tests, what lands is that author's commits, on a story that is done:
-//   their files join the story's, and nothing else of the story is written.
+//   the branch back at the base and detaches the lane.
 //   In a repository other than the run root's, the tip worktree moves to the
 //   landed commit, and run.json's landing names the track and the repository
-// - tests-prepare {key}: key, path, branch, tip; the worktree of a story that
-//   has landed, on story/<key>, clean, at the tip of deliver/<slug>
-// - tests-drop {key}: key, removed; that worktree and its branch gone, with
-//   the tests in them
 // - tests-due {now?}: due, from, tip, done, open, why; whether the track's
 //   tests, written once at its end, are due: no task of the track open (or
 //   now), and deliver/<slug> moved since refs/omni/tests/<slug>
@@ -264,15 +255,12 @@
 // most 20.
 //
 // The lane, story by story: lane-prepare; the checks as jobs in the lane
-// worktree; the verifier; lane-clean, for what it left behind; lane-land
-// with keep, which refuses a lane worktree with uncommitted changes. When
+// worktree; the verifier; lane-clean, for what it left behind; lane-land,
+// which refuses a lane worktree with uncommitted changes, and removes the
+// story's worktree and its branch once it has landed. When
 // lane-land refuses the lane for its state, lane-candidate puts it back at
 // the story as its checks and verifier found it, and the story lands from
-// that. The story's tests come after it has landed, outside the lane's lock:
-// tests-prepare, the test author in the story's worktree, then a turn in the
-// lane with lane-prepare with clean, the author's check as a job, lane-clean
-// and lane-land with tests; tests-drop when they do not land. start removes
-// the worktree of a done story that a stopped run left for its author.
+// that.
 //
 // Left as they are:
 // - A job's command can leave members of its group running in the background
@@ -757,7 +745,7 @@ const supervise = async (jobFile) => {
 
 // ---- the board and the checkout of one run ---------------------------------
 const WORKING = ['implementing', 'review', 'testing']
-const CHECKS = ['fast', 'stack_up', 'stack', 'stack_reset', 'seed', 'lint']
+const CHECKS = ['fast', 'stack_up', 'stack', 'stack_reset', 'stack_down', 'seed', 'lint']
 const slugOf = (track) => track.toLowerCase().replace(/[^a-z0-9]/g, '-')
 // omni refuses a command without an agent identity: the helper acts as the
 // run's deliver agent.
@@ -1075,10 +1063,9 @@ const laneToTip = (b) => {
 // to delete, past a courier's Bash call. A worktree that cannot be moved
 // stays, and says so: the story has landed all the same. So does a folder in
 // its place that is not the story's own worktree of this checkout on
-// story/<key>, and the branch with it. whatever: the worktree of a story
-// that has landed already, kept for its test author, goes whatever it has
-// checked out, with what the author left in it. branch false keeps
-// story/<key>, as for a parked task, whose next round continues on it.
+// story/<key>, and the branch with it. whatever: the worktree goes whatever
+// it has checked out, and branch false keeps story/<key>: both for a parked
+// task, whose next round continues on its branch.
 const removeWorktree = (b, key, whatever = false, branch = true) => {
   const wt = b.worktreeOf(key)
   if (fs.existsSync(wt)) {
@@ -1274,7 +1261,6 @@ const STAGES = ['implementing', 'review', 'testing']
 // which takes in the agents between them; in its rebases, which lane-prepare
 // times apart from the lane's checkout; and in its jobs, by name in order. A
 // count after a time says how many there were.
-const WRITING = 'test writing'
 const timingTable = (records, jobs) => {
   const at = (iso) => Date.parse(iso)
   const keyed = records.filter((r) => r.key).sort((x, y) => at(x.started) - at(y.started))
@@ -1282,10 +1268,7 @@ const timingTable = (records, jobs) => {
   const keys = [...new Set([...keyed.map((r) => r.key), ...ended.map((j) => j.key)])]
   if (keys.length === 0) return '- none'
   const names = [...new Set(ended.map((j) => j.name))].sort()
-  // A story's time from tests-prepare on is its test author's, after it
-  // landed, and not its testing stage's.
-  const written = keyed.some((r) => r.step === 'tests-prepare') ? [WRITING] : []
-  const columns = [...STAGES, ...written, 'rebase', ...names.map((n) => `job ${n}`)]
+  const columns = [...STAGES, 'rebase', ...names.map((n) => `job ${n}`)]
   const add = (times, column, ms) => {
     const [sum, n] = times.get(column) || [0, 0]
     times.set(column, [sum + ms, n + 1])
@@ -1298,9 +1281,9 @@ const timingTable = (records, jobs) => {
     let open = null
     const close = () => { if (open) add(times, open.stage, open.to - open.from) }
     for (const r of mine) {
-      if ((r.step === 'claim' && r.ok) || r.step === 'tests-prepare') {
+      if (r.step === 'claim' && r.ok) {
         close()
-        open = { stage: r.step === 'claim' ? r.stage : WRITING, from: at(r.started), to: at(r.ended) }
+        open = { stage: r.stage, from: at(r.started), to: at(r.ended) }
       } else if (open) open.to = Math.max(open.to, at(r.ended))
       if (r.step === 'rebase') add(times, 'rebase', r.ms)
     }
@@ -1312,7 +1295,7 @@ const timingTable = (records, jobs) => {
     })
     return `| ${key} | ${took(Math.max(...spans.map((s) => s[1])) - Math.min(...spans.map((s) => s[0])))} | ${cells.join(' | ')} |`
   })
-  const head = ['Story', 'Total', ...STAGES, ...written, 'rebase', ...names]
+  const head = ['Story', 'Total', ...STAGES, 'rebase', ...names]
   return [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows, '', 'A time with (n) after it adds up n of them: claims of the stage, rebases, or runs of the job.'].join('\n')
 }
 // A text cut to n characters at most, ending in … when it was cut.
@@ -1428,7 +1411,7 @@ const reportText = (b, info, report) => {
   return `${[
     `# ${b.track}: build report of ${b.runId}`,
     ...list(report.notes).map(String),
-    `## Built\n${lines(landed.map((l) => `${l.key === TRACK_TESTS ? 'The track\'s tests' : `${named(l.key)}${l.tests ? ', its tests' : ''}`}: ${inRepo(l)}${commitsOf(l).join('; ') || 'no commits'}`))}`,
+    `## Built\n${lines(landed.map((l) => `${l.key === TRACK_TESTS ? 'The track\'s tests' : named(l.key)}: ${inRepo(l)}${commitsOf(l).join('; ') || 'no commits'}`))}`,
     `## Waiting on a question\n${unread || `${lines(waiting)}${waiting.length ? '\n\nAnswer on the track\'s Behaviour screen; the next build takes these tasks up.' : ''}`}`,
     `## Failed\n${unread ? [unread, ...failedLines.map((l) => `- ${l}`)].join('\n') : lines(failedLines)}`,
     `## Waiting for another task\n${unread || lines(heldLines)}`,
@@ -1746,7 +1729,6 @@ const STEPS = {
       throw e
     }
     laneAtStart(b, tip)
-    dropDoneWorktrees(b, b.listStories(), log)
     const { checks } = updateRun(b.runRoot, b.runId, (info) => ({ ...info, tip, checks: checksOf(plan.checks, info.set) }))
     return { branch: b.branch, tip, lane: b.lane, checks, base: baseOf(b.root), setup: setupDocOf(b), log }
   },
@@ -2196,17 +2178,6 @@ const STEPS = {
     if (!hasBranch(b.root, branch)) return outcome('missing', { reason: `no branch ${branch}` })
     if (!isWorktree(b.root, wt) || !ownTree(wt)) return outcome('missing', { reason: `${wt} is not a worktree of ${b.root} of its own, so git does nothing in it` })
     if (marker && rebasingIn(wt) === ref) tryRun('git', ['-C', wt, 'rebase', '--abort'])
-    // clean: what is uncommitted in the worktree is thrown away first, and the
-    // body says what, as cleaned. For a landed story's test author, whose
-    // commits are all that lands: a mutant or a report it left costs it nothing.
-    let cleaned = null
-    if (p.clean === true && rebasingIn(wt) === null && !indexLockIn(wt)) {
-      const files = changedFiles(wt)
-      if (files.length) {
-        cleanTree(b, wt)
-        cleaned = { discarded: files.slice(0, LISTED), count: files.length }
-      }
-    }
     const dirty = changedFiles(wt)
     const left = { files: dirty.slice(0, LISTED), count: dirty.length }
     const rebasing = rebasingIn(wt)
@@ -2251,7 +2222,7 @@ const STEPS = {
     }
     const candidate = b.git(['rev-parse', ref]).trim()
     laneAt(b, candidate)
-    return outcome('ready', { base, candidate, ...(cleaned ? { cleaned } : {}) })
+    return outcome('ready', { base, candidate })
   })(),
 
   // Throws away what is uncommitted in the lane worktree, as start does
@@ -2294,11 +2265,7 @@ const STEPS = {
   // Only this op's record of the swap it made lets a repeat, after a try that
   // was cut off, skip it. Then the landed tree must be the tested one, and
   // the story is done: its files recorded, its criteria ticked (a human check
-  // pending), its open findings resolved, its worktree and branch gone. With
-  // keep, the worktree and the branch stay, for the story's test author. With
-  // tests, what lands is that author's tests, on a story that is done: their
-  // files join the story's, nothing else is written, and the worktree and
-  // the branch go.
+  // pending), its open findings resolved, its worktree and branch gone.
   'lane-land': (b, p, { marker, mark }) => missing(p, 'key', 'base') || (() => {
     const refused = (reason, inLane = false) => ({ key: p.key, landed: false, reason, ...(inLane ? { inLane } : {}) })
     let final = marker && marker.swapped
@@ -2334,46 +2301,19 @@ const STEPS = {
     // the branch, for the checks that run the landed code of its parts.
     if (b.foreign) tipAt(b, final)
     // A foreign unit's landing names its track and its repository.
-    updateRun(b.runRoot, b.runId, (info) => ({ ...info, landed: [...(info.landed || []).filter((l) => l.final !== final), { key: p.key, base: p.base, final, ...(p.tests === true ? { tests: true } : {}), ...(b.track !== info.track ? { track: b.track, root: b.root } : {}) }] }))
+    updateRun(b.runRoot, b.runId, (info) => ({ ...info, landed: [...(info.landed || []).filter((l) => l.final !== final), { key: p.key, base: p.base, final, ...(b.track !== info.track ? { track: b.track, root: b.root } : {}) }] }))
     const files = b.git(['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', p.base, final]).split('\0').filter(Boolean)
     try {
-      if (p.tests === true) {
-        const had = b.readStory(p.key).files_changed || []
-        const all = [...new Set([...had, ...files])]
-        if (all.length > had.length) b.write('files', p.key, all)
-      } else {
-        if (files.length) b.write('files', p.key, files)
-        const story = b.readStory(p.key)
-        ;(story.criteria || []).forEach((c, i) => { if (!c.ticked) b.write('tick', p.key, ['--criterion', String(i), ...(criterionOf(c).human_check ? ['--pending'] : [])]) })
-        ;(story.findings || []).forEach((f, i) => { if (!f.resolved) b.write('resolve', p.key, ['--finding', String(i)]) })
-        if (story.status !== 'done') b.write('move', p.key, ['--to', 'done'])
-      }
+      if (files.length) b.write('files', p.key, files)
+      const story = b.readStory(p.key)
+      ;(story.criteria || []).forEach((c, i) => { if (!c.ticked) b.write('tick', p.key, ['--criterion', String(i), ...(criterionOf(c).human_check ? ['--pending'] : [])]) })
+      ;(story.findings || []).forEach((f, i) => { if (!f.resolved) b.write('resolve', p.key, ['--finding', String(i)]) })
+      if (story.status !== 'done') b.write('move', p.key, ['--to', 'done'])
     } catch (e) {
-      return { ok: false, key: p.key, landed: true, base: p.base, final, error: `landed on ${b.branch} at ${short(final)}, but ${p.tests === true ? 'the files of its tests are not on the story' : 'the story is not done'}: ${failure(e)}`, retry: retryable(e) }
+      return { ok: false, key: p.key, landed: true, base: p.base, final, error: `landed on ${b.branch} at ${short(final)}, but the story is not done: ${failure(e)}`, retry: retryable(e) }
     }
-    return { key: p.key, landed: true, base: p.base, final, files: files.length, removed: p.keep === true ? false : removeWorktree(b, p.key) }
+    return { key: p.key, landed: true, base: p.base, final, files: files.length, removed: removeWorktree(b, p.key) }
   })(),
-
-  // The worktree of a story that has landed, for its test author: on
-  // story/<key>, clean, at the tip of deliver/<slug>, which holds the story
-  // and every test that landed since. Refused when story/<key> holds a commit
-  // that is not on deliver/<slug>, which would be lost.
-  'tests-prepare': (b, p) => missing(p, 'key') || (() => {
-    const wt = b.worktreeOf(p.key)
-    const branch = `story/${p.key}`
-    if (!fs.existsSync(wt) || !isWorktree(b.root, wt) || !ownTree(wt) || !hasBranch(b.root, branch)) return { ok: false, error: `${wt} is not the worktree of ${p.key} on ${branch}, which its landing kept for the test author`, retry: false }
-    const tip = tipOf(b)
-    if (!isAncestorIn(b.root, `refs/heads/${branch}`, tip)) return { ok: false, error: `${branch} holds commits that are not on ${b.branch}, so it is not brought to its tip`, retry: false }
-    if (rebasingIn(wt) !== null) tryRun('git', ['-C', wt, 'rebase', '--abort'])
-    if (headRef(wt) !== `refs/heads/${branch}`) b.git(['-C', wt, 'checkout', '-q', '-f', branch])
-    cleanTree(b, wt)
-    b.git(['-C', wt, 'reset', '-q', '--hard', tip])
-    return { key: p.key, path: wt, branch, tip }
-  })(),
-
-  // The worktree and the branch of a story that has landed go, with the
-  // tests its author did not get to land.
-  'tests-drop': (b, p) => missing(p, 'key') || { key: p.key, removed: removeWorktree(b, p.key, true) },
 
   // Whether the track's tests are due, written once at its end: when no task
   // of the track is open (each is done or cancelled), or with now, and
@@ -2488,7 +2428,7 @@ const STEPS = {
 }
 // The steps whose bodies are recorded under their opId, so that a repeat does
 // not write twice. The others only read, or wait: a repeat runs them again.
-const WRITES = new Set(['claim', 'rework', 'release', 'move', 'block', 'unblock', 'finding', 'decision', 'obligations', 'files', 'thread-open', 'question-ask', 'park', 'unblock-pass', 'retry-pass', 'worktree', 'clarity-record', 'checks-set', 'job-start', 'job-kill', 'lane-prepare', 'lane-clean', 'lane-base', 'lane-reset', 'lane-candidate', 'lane-land', 'tests-prepare', 'tests-drop', 'tests-land', 'design-export', 'setup-check', 'setup-land', 'repo-open', 'finish'])
+const WRITES = new Set(['claim', 'rework', 'release', 'move', 'block', 'unblock', 'finding', 'decision', 'obligations', 'files', 'thread-open', 'question-ask', 'park', 'unblock-pass', 'retry-pass', 'worktree', 'clarity-record', 'checks-set', 'job-start', 'job-kill', 'lane-prepare', 'lane-clean', 'lane-base', 'lane-reset', 'lane-candidate', 'lane-land', 'tests-land', 'design-export', 'setup-check', 'setup-land', 'repo-open', 'finish'])
 
 // ---- start: the lock, reconcile, the deliver branch, the checks ------------
 // A start repeated by a retried courier comes within minutes of the first.
@@ -2630,11 +2570,14 @@ const startRun = (b, log, setupTask = null, ctx = {}) => {
   // IDs of its docs Operations (pillar architecture) and Tables (pillar db),
   // or null. A list that fails counts as neither, with the error in the log.
   const how = { operations: null, tables: null }
+  // The track's test rig, which omni-proof writes: its ID, or null.
+  let rig = null
   try {
     const docs = JSON.parse(b.omni(['doc', 'list', '--json'])).docs || []
     const idOf = (title, pillar) => (docs.find((d) => d.title === title && d.pillar === pillar) || {}).id || null
     how.operations = idOf('Operations', 'architecture')
     how.tables = idOf('Tables', 'db')
+    rig = idOf('Test rig', 'architecture')
   } catch (e) {
     log.push(`The docs could not be listed, so no task writes back to Operations and Tables: ${failure(e)}`)
   }
@@ -2684,8 +2627,6 @@ const startRun = (b, log, setupTask = null, ctx = {}) => {
   // The track's stories as keys and counts: the script lists them itself
   // when it needs more.
   const stories = b.listStories()
-  if (repo) dropDoneWorktrees(b, stories, log)
-  for (const r of repos) dropDoneWorktrees(r.board, r.units.flatMap((unit) => unitBoard(b, unit).listStories().filter(needed(unit))), log)
   // The units for the script, and for run.json, by track.
   const unitBody = units.map((unit) => {
     const r = repos.find((x) => real(x.root) === real(unit.root))
@@ -2706,6 +2647,7 @@ const startRun = (b, log, setupTask = null, ctx = {}) => {
     thread,
     tree,
     how,
+    rig,
     checks: repo ? repo.checks : checksOf({}),
     base: baseOf(root),
     setupTask,
@@ -2861,17 +2803,6 @@ const laneAtStart = (b, tip) => {
   } else {
     fs.mkdirSync(b.storiesDir, { recursive: true })
     b.git(['worktree', 'add', '-q', '--detach', b.lane, tip])
-  }
-}
-// A story lands before its tests are written, and its worktree is kept for
-// their author: a run that stopped before that author was done left the
-// worktree of a story that is done, which goes, with the tests in it.
-const dropDoneWorktrees = (b, stories, log) => {
-  for (const story of stories) {
-    if (story.status !== 'done' || !(fs.existsSync(b.worktreeOf(story.key)) || hasBranch(b.root, `story/${story.key}`))) continue
-    log.push(removeWorktree(b, story.key, true)
-      ? `Removed the worktree of ${story.key}, which is done: a run that stopped left it for its test author, and its regression tests were not written`
-      : `${b.worktreeOf(story.key)}, the worktree a run that stopped left of ${story.key}, which is done, could not be removed: move it away`)
   }
 }
 

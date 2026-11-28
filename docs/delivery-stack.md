@@ -24,9 +24,8 @@ fails; a repeat of the batch carries on after those that were applied. A
 story's claim comes with its context and its worktree, an implementer's
 decisions with the story's files and its move to implemented, the claim for
 the lane with the rebase and the context, and `lane-clean` with `lane-land`.
-A clean story takes 9 courier calls from its claim to its landing, and its
-tests 4 more, outside the lane's lock but for the last three; with a call for
-every step, and the tests written in the lane, a story took 23.
+A clean story takes 9 courier calls from its claim to its landing; with a
+call for every step, and its tests written in the lane, a story took 23.
 
 A courier copies the helper's whole answer back, and a long answer does not
 come back exactly: in the first real run, the courier of a story's context
@@ -143,8 +142,7 @@ args such as `{"feature": "Rename a project", "storyLimit": 3}`:
 | Arg | Default | What it sets |
 | --- | --- | --- |
 | `feature` | required | the feature whose stories the run delivers |
-| `implementers` | 3 | how many stories are implementing at once |
-| `reviewers` | 3 | how many stories are in review at once |
+| `implementers`, `reviewers` | none | no effect: stories are built one at a time, and the report's notes say so when either is passed |
 | `storyLimit` | none | the most stories the run takes, for a first run on a feature |
 | `force` | false | takes over the lock of a run the human knows is dead |
 | `clarity` | true | `false` skips the clarity phase: no clarity check runs in that run, the stories go straight to delivery, and the report's notes say that clarity was skipped |
@@ -187,7 +185,7 @@ which git ignores.
   record. A human's decision does count, and so does any other linked node,
   such as a Spec row or a design board. With `clarity: false` no check runs
   in the run at all, and the report's notes say so. A criterion that names a
-  test becomes a test obligation, which the story's test author owns and the
+  test becomes a test obligation, which the track's test author owns and the
   verifier skips. The check names it by its number, and the helper records
   the decision with the criterion's text from the board; a number the story
   has no criterion for fails the check, and the story waits for the next
@@ -212,8 +210,8 @@ which git ignores.
   implemented while the checks of those after it still run. The run waits for
   every check before its report.
 - **The council** answers a question before the human is asked: clarity's
-  blocking gaps, and the questions of the implementer, the reviewer and the
-  test author. Three members each read one thing: the spec docs and decisions,
+  blocking gaps, and the questions of the implementer and the reviewer.
+  Three members each read one thing: the spec docs and decisions,
   the code, or what the user would expect. When all three pick the same
   option, and a member quotes its source or all three call the gap minor, the
   answer becomes an agent decision and the story goes on. So it does when two
@@ -227,10 +225,10 @@ which git ignores.
 - **Tests.** By `args.tests` (see The track's tests): with `end`, the
   default, the feature's regression tests once, after the run's stories and
   write-backs, when none of its stories is open; with `now`, that step at
-  the end of this run, whatever is open; with `task`, each story's tests once
-  it has landed, by one author at a time, beside the delivery of the stories
-  after it (see below); with `off`, none.
-- **Report.** Once every clarity check, every story's tests, every
+  the end of this run, whatever is open; with `off`, none. `task`, the mode
+  that wrote each story's tests once it had landed, is still accepted and
+  runs as `end`, which the report's notes say.
+- **Report.** Once every clarity check, every
   write-back and the track's tests have ended, a check of the user journeys across the stories
   landed, then `finish`: the report, the push and the pull request (see The
   pull request). The journeys check runs none of the checks, since an agent's
@@ -242,12 +240,12 @@ The run does not wait for answers: the next run's Unblock takes them.
 ## The three stages and the lane
 
 A story goes through the board's three working stages: implementing, review
-and testing.
+and testing. The run builds one story at a time: it takes the first story
+the board lists, in the board's order, and carries it through the stages,
+with its rework, until it is done, parked, waiting on a question or failed.
+Only then does it list the board for the next one.
 
-1. **Implementing,** at most `implementers` stories at once. The board is
-   listed for the next story only once the last one's claim is made, since a
-   claimed story's planned files keep the stories planned on them off the
-   pickable list. The implementer works in the story's worktree,
+1. **Implementing.** The implementer works in the story's worktree,
    `<stories dir>/<key>`, on the branch
    `story/<key>`. A new worktree is cut from the tip of `deliver/<slug>`; one
    from an earlier attempt is kept, with its commits, and its story is picked
@@ -259,7 +257,15 @@ and testing.
    a checkout that was moved, is moved into `<stories dir>/<key>`, so that
    `git worktree add` does not stop with "is already used by worktree". From the second attempt on, the implementer runs on `implRetry`,
    and reads every earlier finding, by attempt, on the board. Implementers
-   write no tests and never start the stack. An implementer of a task that
+   write no tests. One may start the app from its worktree to look at what
+   it built, since no other story is built or tested at the same time: with
+   the commands the track's `Test rig` gives, else the project's `Setup` doc,
+   else its own files.
+   For a story that builds or changes a screen it opens that screen, in a
+   headless browser when the machine has one, and compares it with the
+   design boards. It stops everything it started before it returns, and runs
+   neither the stack tests nor the full check command, which are the lane's.
+   An implementer of a task that
    covers nodes of the behaviour tree reads them before it writes code, and
    returns `nodes`: each answered question and rule on them, with where the
    code does it. One that returns ready with a covered node missing from
@@ -270,7 +276,7 @@ and testing.
    `git cherry-pick`; one with work in progress (uncommitted changes, a rebase
    in progress, an `index.lock`) stays as it is, and the next implementer is
    told what to do first.
-2. **Review,** at most `reviewers` stories at once. A read-only reviewer gives a
+2. **Review.** A read-only reviewer gives a
    verdict on every criterion and lists every defect, and the script decides
    the review from those. Test obligations are not judged.
 3. **Testing,** one story at a time, in the lane worktree `<stories dir>/_lane`.
@@ -284,20 +290,25 @@ and testing.
      write-back, on the stack that `stack_up` started, and compares the built
      screen with each design board the story links (see The design check).
    - `lane-clean` throws away what the verifier left uncommitted, and
-     `lane-land` lands the story and moves it to done. Its worktree and
-     `story/<key>` stay, for its test author. A lane that `lane-land` refuses
+     `lane-land` lands the story, moves it to done and removes its worktree
+     and `story/<key>`. A lane that `lane-land` refuses
      for its state, such as a branch an agent checked out there, goes back to
      the story as it was checked (`lane-candidate`), and the story lands from
      that. Once it has landed, a docs agent writes its changes into
      `Operations` and `Tables` (see The write-back).
+   - A turn whose `stack_up` ran ends with `stack_down`, where the project
+     sets one, however the turn ended: landed, sent back, stopped or failed
+     on an error. The stack lives only inside one turn, and the next story's
+     `stack_up` starts it again.
 
 **The track's tests** (`args.tests` `end`, the default, or `now`). Every story
 is tried by hand by its verifier before it lands, in every mode; what the mode
 decides is when the lasting tests are written. Per story, their author took 4
 to 25 minutes a story and, over 7 runs of one feature, its tests caught no
 defect that the verifiers had not found, while a test written for one story
-pinned behaviour a later story changed on purpose. So by default they are
-written once, for the whole feature:
+pinned behaviour a later story changed on purpose. That mode, `args.tests`
+`task`, is gone: a run that passes it runs as `end`. The tests are written
+once, for the whole feature:
 
 - `tests-due` says whether they are due: no story of the track is open (each
   is done or cancelled), or `now`, and `deliver/<slug>` moved since they last
@@ -307,7 +318,7 @@ written once, for the whole feature:
   and at the tip by then, and commits on its detached HEAD. It is told every
   done story, the diff the track made since its tests last landed (else since
   the merge-base with the checkout's branch), the test obligations by their
-  decisions, and the same regression-test policy as a story's author, with the
+  decisions, and the regression-test policy, with the
   tests covering the track as a whole. It never asks a question: a row the
   stories do not settle gets no test.
 - `lane-clean`, its check as a job in the lane, `lane-clean` again and
@@ -320,57 +331,11 @@ written once, for the whole feature:
   that returns nothing drop the tests: the lane goes back to the tip, the
   stories stay done, and the notes say why.
 
-With `args.tests` `task`, a story's **regression tests** are written once it
-has landed, outside the lane's lock: in the lane, their author took 2 to 25 minutes a story, with the
-lane and the stack held, and found no defect in 8 stories of 8. The story is
-done by then, so the stories that waited on it are picked while its tests are
-written.
-
-- One author works at a time, for the whole run, and holds neither the lane
-  nor an implementer's or a reviewer's slot. `tests-prepare` brings the
-  story's worktree to the tip of `deliver/<slug>`, on `story/<key>`, so the
-  author starts from every test that landed before it. Its oracle comes from
-  the story's text, criteria, decisions and linked doc nodes: it ignores the
-  story's findings. It never starts or uses the stack, which may hold another
-  story's build by then: a risk only a stack test would catch goes in
-  `notAdmitted`.
-- Its commits take a short turn in the lane. `lane-prepare` throws away what
-  the author left uncommitted in its worktree, rebases `story/<key>` onto the
-  tip, and checks it out in the lane. The author's check runs there as a job,
-  with no `fast`, `stack_up` or `stack` check, and the stack is left alone.
-  `lane-clean` throws away what the check left, such as a report, and
-  `lane-land` lands the tests by the same compare-and-swap, adds their files
-  to the story's, and removes the worktree and `story/<key>`. The lane is at
-  the tip afterwards.
-- A turn that fails, on a rebase conflict, a red check or a refused landing,
-  puts the lane back at the tip, and the author is asked once more, in its
-  worktree, with the reason and the path of the check's log. A second failure
-  drops the tests.
-- Dropped tests cost the story nothing: its worktree and branch go, and the
-  report notes "landed without regression tests" with the reason. Besides a
-  second failure, the tests are dropped when the author finds a defect, asks
-  a question the council does not settle, is blocked, or returns nothing
-  after its retries, when the lane has stopped for the run, and at the hard
-  cap.
-- A defect the tests find comes after the landing: it uses no attempt, the
-  story is not sent back, and no thread opens. The report's note names each
-  failing test, what it observed and what the story expects, for the human
-  to decide.
-- A question of the test author that the council does not settle blocks
-  nothing, since the story is done: it is asked on a node of the behaviour
-  tree like any other, without blocking the story, and in a feature without
-  a tree its thread names the story in its title and is not linked from it.
-  Either way the tests are dropped.
-- A run stopped from outside while tests were pending leaves the worktree of
-  a story that is done. The next start removes it and says so: those tests
-  are not written.
-
 What sends a story back:
 
 - A failed review or verification, a criterion not met or a difference from
-  a design board, uses one of the story's tries in its round. The story
-  stays held where it failed until an implementer's slot is free, ahead of
-  new stories; then one helper step, `rework`, moves it to the backlog and
+  a design board, uses one of the story's tries in its round. One helper
+  step, `rework`, moves it from where it failed to the backlog and
   claims it again, and its next implementer goes on in its worktree. After
   the third, the story is parked (see Parking).
 - A failed lane check runs once more on the tip without the story, after
@@ -378,8 +343,9 @@ What sends a story back:
   it passes there, the failure is the story's, and uses an attempt. When it
   fails there too, the trouble is not the story's: the lane stops for the rest
   of the run, which the report's notes say, and the story goes back to
-  reviewed with no attempt used. Implementers and reviewers finish what they
-  hold. For a stack check, the note names the likely cause: a story left
+  reviewed with no attempt used. A story taken after that is still
+  implemented and reviewed, and waits in reviewed for the next run. For a
+  stack check, the note names the likely cause: a story left
   state on the stack, which `stack_reset` (or `stack_up`) should reset.
 - A verifier that could not exercise the story for a cause outside its diff,
   such as a browser session that is gone (a redirect to `/login`) or a stack
@@ -409,12 +375,13 @@ What sends a story back:
 None of these opens a thread: the run's trouble is a line in its report.
 
 After a failure in the lane, the lane worktree goes back to the tip, and when
-the stack holds the story's build, `stack_reset` (when set) and `stack_up` run
-again there, so that the test stack is left on the build of `deliver/<slug>`,
-without what the story left in it. A story that fails at `fast` never started
-the stack, and nothing is rebuilt. When the lane's turn stops on an error, a
-check still running is stopped first, so that it never runs beside the next
-story's checks.
+the stack holds the story's build, `stack_reset` (when set) runs there, so
+that the next `stack_up` does not meet what the story left in the stack. The
+stack is not built again at the tip: the turn ends with `stack_down`, where
+set, and the next story's own `stack_up` starts it. A story that fails at
+`fast` never started the stack, and nothing is reset or stopped. When the
+lane's turn stops on an error, a check still running is stopped first, so
+that it never runs beside the next story's checks.
 
 ## Landing on deliver/<slug>
 
@@ -479,7 +446,7 @@ part's repository.
   and the passes name it (`trackOf`). The task's agents work in its
   repository, its worktree and that repository's lane, read it with
   `OMNI_TRACK` set to its track, and its checks are its repository's own. The
-  lane's lock stays one for the run, one task at a time across repositories,
+  run still builds one task at a time across repositories,
   but a lane check that fails on a repository's base stops the lane of that
   repository only. The verifier of a task in the start repository is told
   that its stack runs the other repositories' landed code from their tip
@@ -559,8 +526,8 @@ human, and only its own task waits:
   question opens a thread linked from the task, which blocks it, and the
   thread's conclusion is the answer.
 
-A clarity check sends at most 3 blocking questions; an implementer, a
-reviewer or a test author gets at most 3 questions settled by the council in
+A clarity check sends at most 3 blocking questions; an implementer or a
+reviewer gets at most 3 questions settled by the council in
 one try, and the next goes to the human directly.
 
 ## The design check
@@ -665,7 +632,7 @@ A feature whose how has the docs `Operations` (pillar `architecture`) or
 - Once `lane-land` has answered landed, a docs agent (role `docs`, agent type
   `omni-docs`) reads the landed diff and edits the two docs by the rules of
   `agent-skills/omni-how/write-back.md`, which its prompt carries in full. It
-  runs outside the lane's lock, one write-back at a time, and returns
+  runs outside the lane, one write-back at a time, and returns
   written, nothing or blocked.
 - The task stays done whatever the agent returns. Blocked, nothing returned
   after its retries, an error or the hard cap add a note:
@@ -684,11 +651,19 @@ prompts leave it out.
 | Check | Run by | What for |
 | --- | --- | --- |
 | `fast` | the lane, as a job | the project's own tests and checks |
-| `stack_up` | the lane, as a job | builds and starts the test stack from the lane worktree, and builds it again after a failure |
+| `stack_up` | the lane, as a job | builds and starts the test stack from the lane worktree |
 | `stack` | the lane, as a job | the tests that need the stack |
-| `stack_reset` | the lane, as a job | resets the test stack's state, such as its database, before the run's first `stack_up`, before a stack check runs again on `deliver/<slug>`, and before the stack is rebuilt after a failure |
+| `stack_reset` | the lane, as a job | resets the test stack's state, such as its database, before the run's first `stack_up`, before a stack check runs again on `deliver/<slug>`, and after a failure of a story whose build the stack holds |
+| `stack_down` | the lane, as a job | stops the test stack at the end of each turn whose `stack_up` ran, however the turn ended; without it the stack runs on between the stories and after the run |
 | `seed` | the verifier | a credential on the test stack: it prints what to sign in with |
-| `lint` | the verifier | a criterion about lint, which the verifier checks by running it, as it does `fast` and `stack` |
+| `lint` | the verifier | a criterion about lint, which the verifier checks by running it; the lane's own checks it never runs again, since they passed on the same tree |
+
+On a track with a doc titled `Test rig` (pillar architecture), which the
+`omni-proof` skill writes, the lane runs `fast` only. The verifier reads the
+rig, starts what the story's probes need with the repository's own scripts,
+and stops it again, so nothing runs between two stories. At the end of the
+turn, however it ended, the lane runs `stack_down` once more, where the
+project sets one, in case the verifier stopped nothing.
 
 Every check the lane runs has `OMNI_STORY` (the story's key) and `OMNI_RUN`
 (the run) in its environment, and the verifier runs the seed with them too,
@@ -759,10 +734,10 @@ from it as unknown, which the report says. It has, in order:
 - the run's notes, such as why it stopped taking stories, why the lane
   stopped, the stories whose verifier was blocked by its environment, with
   its reason, that clarity was skipped, the stories that landed without
-  regression tests or without their write-back, with the reason, and a defect
-  a story's tests found after it landed;
-- Built: the tasks landed on `deliver/<slug>`, with their commits, each
-  task's tests on a line of their own;
+  their write-back, with the reason, and why the track's tests were not
+  written;
+- Built: the tasks landed on `deliver/<slug>`, with their commits, and the
+  track's tests on a line of their own;
 - Waiting on a question: each open question, with its node and its
   recommendation, or the open thread, from the board;
 - Failed: the tasks parked after their last try, with the last try's findings, and
@@ -776,8 +751,7 @@ from it as unknown, which the report says. It has, in order:
 - how many questions the council settled, how many of those by a majority of
   2, and how many it sent to the human;
 - the journeys check;
-- the timings: for each story its total time, its time in each stage, the
-  time the writing of its tests took after it landed (test writing), its
+- the timings: for each story its total time, its time in each stage, its
   rebases, and each of its jobs by name. A time with (n) after it adds up n of
   them.
 
@@ -787,12 +761,10 @@ from it as unknown, which the report says. It has, in order:
   couriers included. A story that fails the lane three times makes about 50;
   one took 89 when every step had a call of its own, which is where the 90
   set aside for a story comes from. A run takes a new story only while its
-  calls leave room under 900 for the stories in flight, at 90 each, for the
-  clarity checks in flight, at 20 each, for the landed stories' tests
-  still to be written or landed, at 30 each (a chain of them makes 5 calls
-  when all goes well, and 23 with two questions settled and a failed turn in
-  the lane), and for the write-backs still to run, at 5 each; a story that
-  only the checks, the tests or the write-backs leave no room for waits until
+  calls leave room under 900 for it, at 90, for the
+  clarity checks in flight, at 20 each, and for the write-backs still to
+  run, at 5 each; a story that
+  only the checks or the write-backs leave no room for waits until
   one of them has ended. It stops
   a story that reaches 960 all the same, released with no attempt used. A
   long feature takes more than one run: the report says when a run stopped
@@ -880,8 +852,9 @@ applied. So a story the lane sends back after its `stack_up` leaves its
 migrations in the test database, which `deliver/<slug>` never got, and from
 then on `stack_up` fails for every tree without them. That is what
 `stack_reset` is for: the lane runs it before a stack check runs again on the
-base, and before it rebuilds the stack after a failure, so that both start
-from an empty database and the failure stays the story's. It runs it before
+base, and after a failure of a story whose build the stack holds, so that the
+rerun and the next `stack_up` start from an empty database and the failure
+stays the story's. It runs it before
 the run's first `stack_up` too, since a run that was stopped can leave a
 story's migrations behind, which the next run's first story would otherwise
 pay an attempt for. With `make test-stack-down` as `stack_reset`, each reset
@@ -890,9 +863,8 @@ binaries again.
 
 Without a `stack_reset`:
 
-- the rebuild after the failure fails, and the next story's `stack_up` fails
-  on the story and on the base, which stops the lane, as trouble that is not
-  the story's;
+- after the failure, the next story's `stack_up` fails on the story and on
+  the base, which stops the lane, as trouble that is not the story's;
 - a story with a migration whose `stack` check fails stops the lane at once,
   since the rerun on the base meets its migration, and it does so again in
   every run after, with no attempt used.
