@@ -240,6 +240,45 @@
 //   the branch back at the base and detaches the lane.
 //   In a repository other than the run root's, the tip worktree moves to the
 //   landed commit, and run.json's landing names the track and the repository
+// - task-open {key}: dir (the delivery worktree, <stories dir>/_deliver, with
+//   deliver/<slug> checked out, made when it is missing), base (the landed
+//   commit the task starts from, which .omni/task-<slug>.json keeps with its
+//   key) and restored (true when the commits a shelved task kept on
+//   story/<key> are on the branch again); also conflict true with files and
+//   count when those commits conflict with what landed since: the folder is
+//   then clean at base, and they stay on story/<key>. A task the record
+//   names already is resumed as the folder stands. Refused unless the folder
+//   is on deliver/<slug>, clean and at the landed commit, which
+//   refs/omni/landed/<slug> keeps: put at the branch's tip when it is missing
+// - task-ready {key}: key, outcome: ready with head (the commit to judge and
+//   land); dirty with files and count (uncommitted changes, a rebase or a
+//   cherry-pick in progress or an index.lock); wrong_branch with head (the
+//   branch checked out, null when detached) and commits (those not on
+//   deliver/<slug>); rewound (HEAD does not come after the task's base, or
+//   after the landed commit); empty (no commit since the base). Every
+//   outcome but ready has a reason, and is the task's to fix. A clean folder
+//   with a detached HEAD at a commit of deliver/<slug> goes back on the
+//   branch first. Refused for a key that is not the task open in the folder
+// - work-base {}: base; the delivery folder detached at the landed commit,
+//   for a check on the code without the task; refused with uncommitted
+//   changes
+// - work-back {}: head; the delivery folder on deliver/<slug> again, without
+//   what the check left in it
+// - work-clean {to}: discarded and count, what it threw away, and commits,
+//   how many it took off the branch: the delivery folder at to, which must
+//   descend from the landed commit, on deliver/<slug>
+// - task-land {key, head}: landed, with base and final when landed, reason
+//   when refused: unless the delivery folder is clean, on deliver/<slug> and
+//   at head, which descends from the landed commit.
+//   refs/omni/landed/<slug> moves to head, the task is done on the board and
+//   in run.json as lane-land does it, and story/<key> and
+//   refs/omni/base/<key> go
+// - task-shelve {key}: shelved (how many commits story/<key> keeps),
+//   discarded and count (what was uncommitted, thrown away), and nothing
+//   true with reason for a key that is not the task open in the folder. The
+//   task's commits leave deliver/<slug> for story/<key>, with the commit
+//   they were made on in refs/omni/base/<key>, and the folder is back at
+//   that commit, on the branch and clean
 // - tests-due {now?}: due, from, tip, done, open, why; whether the track's
 //   tests, written once at its end, are due: no task of the track open (or
 //   now), and deliver/<slug> moved since refs/omni/tests/<slug>. With a
@@ -282,6 +321,12 @@
 // lane-land refuses the lane for its state, lane-candidate puts it back at
 // the story as its checks and verifier found it, and the story lands from
 // that.
+//
+// The delivery folder, task by task, which no run uses yet: task-open; the
+// task's agents commit on deliver/<slug> there; task-ready; the checks as
+// jobs in the folder, with work-base and work-back around a check that runs
+// once more without the task; work-clean, for what they left behind;
+// task-land, or task-shelve for a task that ends any other way.
 //
 // Left as they are:
 // - A job's command can leave members of its group running in the background
@@ -1141,6 +1186,75 @@ const removeWorktree = (b, key, whatever = false, branch = true) => {
   if (branch) tryRun('git', ['-C', b.root, 'branch', '-D', `story/${key}`])
   return !fs.existsSync(wt)
 }
+// What a landing writes once its commit is in place, for lane-land and
+// task-land: run.json's landing, with its base and final commit (a foreign
+// unit's names its track and its repository), and the story done on the
+// board: its files recorded, its criteria ticked (a human check pending),
+// its open findings resolved. A repeat writes only what the first try did
+// not. Gives the landing's body, or the failure's when a board write failed.
+const recordLanding = (b, key, base, final) => {
+  updateRun(b.runRoot, b.runId, (info) => ({ ...info, landed: [...(info.landed || []).filter((l) => l.final !== final), { key, base, final, ...(b.track !== info.track ? { track: b.track, root: b.root } : {}) }] }))
+  const files = b.git(['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', base, final]).split('\0').filter(Boolean)
+  try {
+    if (files.length) b.write('files', key, files)
+    const story = b.readStory(key)
+    ;(story.criteria || []).forEach((c, i) => { if (!c.ticked) b.write('tick', key, ['--criterion', String(i), ...(criterionOf(c).human_check ? ['--pending'] : [])]) })
+    ;(story.findings || []).forEach((f, i) => { if (!f.resolved) b.write('resolve', key, ['--finding', String(i)]) })
+    if (story.status !== 'done') b.write('move', key, ['--to', 'done'])
+  } catch (e) {
+    return { ok: false, key, landed: true, base, final, error: `landed on ${b.branch} at ${short(final)}, but the story is not done: ${failure(e)}`, retry: retryable(e) }
+  }
+  return { key, landed: true, base, final, files: files.length }
+}
+
+// ---- the delivery folder ---------------------------------------------------
+// Tasks are built one at a time, so one working folder per repository is
+// enough: the delivery worktree <stories dir>/_deliver, with deliver/<slug>
+// checked out. A task's work is the next commits on that branch in that
+// folder: no worktree per task, no lane, no rebase. While a task is in
+// progress the branch's tip is that task's, so what has landed is kept in a
+// ref of its own, refs/omni/landed/<slug>, beside refs/omni/tests/<slug>:
+// task-land moves it. A branch from before the ref has landed what its tip
+// holds, and task-open puts the ref there before the first task moves the tip.
+const workOf = (b) => path.join(b.storiesDir, '_deliver')
+// The commit a ref or a revision names, '' when the repository has none.
+const revOf = (root, rev) => (tryRun('git', ['-C', root, 'rev-parse', '--verify', '--quiet', rev]) || '').trim()
+const landedRefOf = (b) => `refs/omni/landed/${b.slug}`
+const landedOf = (b) => revOf(b.root, landedRefOf(b)) || tipOf(b)
+// The task in progress in the delivery folder, {key, base}, base the landed
+// commit it started from: one per repository and branch, under .omni/.
+const taskPathOf = (b) => path.join(b.root, '.omni', `task-${b.slug}.json`)
+// A task that ended without landing keeps its commits on story/<key>, and
+// here the landed commit they were made on: where they come off again.
+const baseRefOf = (key) => `refs/omni/base/${key}`
+// Why a step cannot act in the delivery folder, as its body, or null. git
+// must work in the folder itself: in one that lost its .git file, a reset
+// would hit the repository around it.
+const noWork = (b) => {
+  const dir = workOf(b)
+  if (isWorktree(b.root, dir) && ownTree(dir)) return null
+  return { ok: false, error: fs.existsSync(dir) ? `${dir} is not a worktree of ${b.root}, so it cannot be the delivery worktree; move it away` : `no delivery worktree ${dir}: task-open makes it` }
+}
+// The delivery folder at rev, without what was uncommitted in it (cleanTree:
+// ignored build caches and installed packages stay).
+const workAt = (b, rev) => {
+  cleanTree(b, workOf(b))
+  b.git(['-C', workOf(b), 'reset', '-q', '--hard', rev])
+}
+// What a worktree has checked out, and what is uncommitted in it, in words.
+const checkedOut = (dir) => {
+  const head = headRef(dir)
+  return head ? `the branch ${head.replace(/^refs\/heads\//, '')}` : `a detached HEAD at ${short(revOf(dir, 'HEAD'))}`
+}
+const uncommitted = (files) => `uncommitted changes in ${files.length} file${files.length === 1 ? '' : 's'} (${files.slice(0, 5).join(', ')}${files.length > 5 ? ', and more' : ''})`
+// Whether a cherry-pick is in progress in a worktree: stopped on a conflict,
+// or with commits left to pick, which git status alone does not show as a
+// change.
+const pickingIn = (dir) => ['CHERRY_PICK_HEAD', 'sequencer'].some((name) => {
+  const at = (tryRun('git', ['-C', dir, 'rev-parse', '--git-path', name]) || '').trim()
+  return Boolean(at) && fs.existsSync(path.resolve(dir, at))
+})
+
 // A story's linked threads as `omni thread read` gives them, while the story
 // is blocked on them; null when it is not. A thread that cannot be read
 // throws, naming it.
@@ -2367,19 +2481,228 @@ const STEPS = {
     // In a repository other than the run root's, the tip worktree follows
     // the branch, for the checks that run the landed code of its parts.
     if (b.foreign) tipAt(b, final)
-    // A foreign unit's landing names its track and its repository.
-    updateRun(b.runRoot, b.runId, (info) => ({ ...info, landed: [...(info.landed || []).filter((l) => l.final !== final), { key: p.key, base: p.base, final, ...(b.track !== info.track ? { track: b.track, root: b.root } : {}) }] }))
-    const files = b.git(['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', p.base, final]).split('\0').filter(Boolean)
-    try {
-      if (files.length) b.write('files', p.key, files)
-      const story = b.readStory(p.key)
-      ;(story.criteria || []).forEach((c, i) => { if (!c.ticked) b.write('tick', p.key, ['--criterion', String(i), ...(criterionOf(c).human_check ? ['--pending'] : [])]) })
-      ;(story.findings || []).forEach((f, i) => { if (!f.resolved) b.write('resolve', p.key, ['--finding', String(i)]) })
-      if (story.status !== 'done') b.write('move', p.key, ['--to', 'done'])
-    } catch (e) {
-      return { ok: false, key: p.key, landed: true, base: p.base, final, error: `landed on ${b.branch} at ${short(final)}, but the story is not done: ${failure(e)}`, retry: retryable(e) }
+    const landing = recordLanding(b, p.key, p.base, final)
+    return landing.ok === false ? landing : { ...landing, removed: removeWorktree(b, p.key) }
+  })(),
+
+  // The steps of the delivery folder, where a task's work is the next
+  // commits on deliver/<slug>. Nothing calls them yet: the workflow script
+  // still builds each task in a worktree of its own and lands it through the
+  // lane.
+
+  // Opens a task in the delivery folder, which it makes when it is missing.
+  // A task the record names already is resumed where it stood: nothing is
+  // touched, whatever the folder holds. Any other task starts on the landed
+  // commit, so the folder must be on deliver/<slug>, clean and there; else
+  // the step is refused, since the folder holds work that is neither landed
+  // nor shelved. The commits an earlier run kept on story/<key> (task-shelve)
+  // come back first: by a fast-forward when nothing landed since, else by a
+  // cherry-pick of each onto what landed. When that conflicts, the pick is
+  // undone, the folder is clean at the landed commit again, and the task is
+  // open all the same, with conflict true and the files: its commits stay on
+  // story/<key> for the implementer to bring over. The marker says that the
+  // commits were being brought back, so that a repeat after a try that was
+  // cut off in the middle puts the folder back and does it again, and holds
+  // the answer before the record is written, so that a repeat that finds the
+  // record answers as the first try would have.
+  'task-open': (b, p, { marker, mark }) => missing(p, 'key') || (() => {
+    const dir = workOf(b)
+    if (!fs.existsSync(dir)) {
+      tryRun('git', ['-C', b.root, 'worktree', 'prune'])
+      fs.mkdirSync(b.storiesDir, { recursive: true })
+      b.git(['worktree', 'add', '-q', dir, b.branch])
     }
-    return { key: p.key, landed: true, base: p.base, final, files: files.length, removed: removeWorktree(b, p.key) }
+    const not = noWork(b)
+    if (not) return not
+    const record = readJson(taskPathOf(b))
+    if (record && record.key === p.key) return (marker && marker.opened) || { dir, base: record.base, restored: false }
+    const landed = landedOf(b)
+    if (marker && marker.restoring) {
+      tryRun('git', ['-C', dir, 'cherry-pick', '--abort'])
+      workAt(b, landed)
+    }
+    const files = changedFiles(dir)
+    const at = revOf(dir, 'HEAD')
+    const why = headRef(dir) !== `refs/heads/${b.branch}` ? `has ${checkedOut(dir)} checked out, not ${b.branch}` : files.length ? `has ${uncommitted(files)}` : at !== landed ? `is at ${short(at)}, not at ${short(landed)}, the landed commit of ${b.branch}` : null
+    if (why) return { ok: false, error: `${dir} ${why}, so ${p.key} cannot start in it${record ? `: the task ${record.key} is open there, and ends with task-land or task-shelve` : ''}` }
+    // What has landed is pinned before a commit of the task moves the tip.
+    if (!revOf(b.root, landedRefOf(b))) b.git(['update-ref', landedRefOf(b), landed, ''])
+    const story = `story/${p.key}`
+    const from = revOf(b.root, baseRefOf(p.key))
+    let opened = { dir, base: landed, restored: false }
+    if (from && hasBranch(b.root, story)) {
+      mark({ restoring: true })
+      try {
+        // As long as the lane's rebase may take: each commit is made again.
+        b.git(['-C', dir, ...(from === landed ? ['merge', '-q', '--ff-only', `refs/heads/${story}`] : ['cherry-pick', `${from}..refs/heads/${story}`])], { timeout: rebaseMs() })
+        opened.restored = true
+      } catch (e) {
+        const unmerged = (tryRun('git', ['-C', dir, '-c', 'core.quotePath=false', 'diff', '--name-only', '-z', '--diff-filter=U']) || '').split('\0').filter(Boolean)
+        tryRun('git', ['-C', dir, 'cherry-pick', '--abort'])
+        workAt(b, landed)
+        if (!unmerged.length) return { ok: false, error: `the commits of ${story} could not be brought back onto ${b.branch}: ${failure(e)}` }
+        opened = { ...opened, conflict: true, files: unmerged.slice(0, LISTED), count: unmerged.length }
+      }
+    }
+    mark({ opened })
+    writeJson(taskPathOf(b), { key: p.key, base: landed })
+    return opened
+  })(),
+
+  // Whether the delivery folder holds work of the task that can be judged:
+  // ready, with the commit to judge and land, or the first of what stops
+  // it, as an outcome with a reason for the task's next try. dirty: what was
+  // left half done, a rebase or a cherry-pick in progress, an index.lock or
+  // uncommitted changes, none of which would land. wrong_branch: another
+  // branch checked out, or a detached HEAD with commits that are not on
+  // deliver/<slug>, which would not land either. rewound: a HEAD that does
+  // not come after the commit the task started from, or after the landed
+  // commit: a landed commit was amended or reset away, and what lands must
+  // hold everything that landed before. empty: no commit since the task
+  // started. It writes in one case: a clean folder with a detached HEAD at a
+  // commit of deliver/<slug>, as work-base leaves it, goes back on the
+  // branch, and is judged there.
+  'task-ready': (b, p) => missing(p, 'key') || noWork(b) || (() => {
+    const dir = workOf(b)
+    const ref = `refs/heads/${b.branch}`
+    const record = readJson(taskPathOf(b))
+    if (!record || record.key !== p.key) return { ok: false, error: `${p.key} is not the task open in ${dir}${record ? `, ${record.key} is` : ''}: task-open opens it` }
+    const outcome = (name, fields) => ({ key: p.key, outcome: name, ...fields })
+    const dirty = changedFiles(dir)
+    const left = { files: dirty.slice(0, LISTED), count: dirty.length }
+    const rebasing = rebasingIn(dir)
+    if (rebasing !== null) return outcome('dirty', { ...left, reason: `a rebase${rebasing ? ` of ${rebasing.replace(/^refs\/heads\//, '')}` : ''} is in progress in ${dir}: finish it or abort it, and commit the task's work on ${b.branch}` })
+    if (pickingIn(dir)) return outcome('dirty', { ...left, reason: `a cherry-pick is in progress in ${dir}: finish it or abort it, and commit the task's work on ${b.branch}` })
+    const lock = indexLockIn(dir)
+    if (lock) return outcome('dirty', { ...left, reason: `${dir} has ${lock}, which a git command that was stopped left, and every git command there that writes fails on it: remove it once no git command runs there` })
+    if (dirty.length) return outcome('dirty', { ...left, reason: `${dir} has uncommitted changes in ${dirty.length} file${dirty.length === 1 ? '' : 's'}, which would not land: commit or discard them` })
+    const head = headRef(dir)
+    if (head !== ref) {
+      const commits = (tryRun('git', ['-C', dir, 'log', '--format=%h %s', `${ref}..HEAD`]) || '').split('\n').filter(Boolean)
+      if (head || commits.length) {
+        const lost = commits.length ? `, so its ${commits.length} commit${commits.length === 1 ? '' : 's'} not on ${b.branch} would be lost (${commits.slice(0, 3).join('; ')}${commits.length > 3 ? '; and more' : ''})` : ''
+        return outcome('wrong_branch', { head: head ? head.replace(/^refs\/heads\//, '') : null, commits: commits.slice(0, LISTED), reason: `${dir} has ${checkedOut(dir)} checked out, not ${b.branch}: only ${b.branch} lands${lost}. Commit on ${b.branch}` })
+      }
+      b.git(['-C', dir, 'checkout', '-q', b.branch])
+    }
+    const at = revOf(dir, 'HEAD')
+    const landed = landedOf(b)
+    const past = !isAncestorIn(b.root, record.base, at) ? `${short(record.base)}, the commit the task started from` : !isAncestorIn(b.root, landed, at) ? `${short(landed)}, the landed commit` : null
+    if (past) return outcome('rewound', { reason: `${b.branch} is at ${short(at)} in ${dir}, which does not come after ${past}: a commit that had landed was amended or reset away. Put the task's commits on top of ${short(landed)}, and leave that commit and those before it as they are` })
+    if (at === record.base) return outcome('empty', { reason: `${b.branch} is at ${short(at)} in ${dir}, the commit the task started from: the task has no commit` })
+    return outcome('ready', { head: at })
+  })(),
+
+  // For running a check once more on the code without the task: work-base
+  // detaches the delivery folder at the landed commit, and work-back puts it
+  // on deliver/<slug> again. work-base refuses uncommitted changes, which a
+  // checkout could lose or carry along. So what work-back finds uncommitted
+  // in a detached folder is what the check left there, not the task's: it is
+  // thrown away first, since a file the check wrote can stop the checkout,
+  // and work-clean acts only on the branch. A folder that is on the branch
+  // already stays as it is.
+  'work-base': (b) => noWork(b) || (() => {
+    const dir = workOf(b)
+    const files = changedFiles(dir)
+    if (files.length) return { ok: false, error: `${dir} has ${uncommitted(files)}, which a checkout of the landed commit would lose or carry along` }
+    const base = landedOf(b)
+    b.git(['-C', dir, 'checkout', '-q', '--detach', base])
+    return { base }
+  })(),
+  'work-back': (b) => noWork(b) || (() => {
+    const dir = workOf(b)
+    if (!headRef(dir)) cleanTree(b, dir)
+    b.git(['-C', dir, 'checkout', '-q', b.branch])
+    return { head: revOf(dir, 'HEAD') }
+  })(),
+
+  // Puts deliver/<slug> in the delivery folder at a commit, and throws away
+  // what is uncommitted there (reset --hard and clean -fd, never -x), and
+  // says what: the task as it was judged, without what a check or an agent
+  // left or committed after. Only on the branch, and never to a commit that
+  // does not descend from the landed one: that would take landed commits off
+  // the branch.
+  'work-clean': (b, p) => missing(p, 'to') || noWork(b) || (() => {
+    const dir = workOf(b)
+    if (headRef(dir) !== `refs/heads/${b.branch}`) return { ok: false, error: `${dir} has ${checkedOut(dir)} checked out, not ${b.branch}, so nothing is reset there` }
+    const landed = landedOf(b)
+    if (!isAncestorIn(b.root, landed, p.to)) return { ok: false, error: `${p.to} does not descend from ${short(landed)}, the landed commit of ${b.branch}` }
+    const files = changedFiles(dir)
+    const commits = Number(b.git(['-C', dir, 'rev-list', '--count', `${p.to}..HEAD`]).trim())
+    workAt(b, p.to)
+    return { discarded: files.slice(0, LISTED), count: files.length, commits }
+  })(),
+
+  // Lands the task: refs/omni/landed/<slug> moves to head, the commit that
+  // was judged, by a compare-and-swap from what had landed, and the task is
+  // done on the board as lane-land does it. Refused (landed false) unless the
+  // delivery folder is on deliver/<slug> with nothing uncommitted and its
+  // HEAD is head, so that what lands is what was judged, and head descends
+  // from the landed commit. The marker keeps the base before the ref moves:
+  // a repeat after a try that was cut off finds the ref at head already, and
+  // only writes what the first try did not. The commits a shelving kept on
+  // story/<key> have landed with it, so that branch and its base ref go.
+  'task-land': (b, p, { marker, mark }) => missing(p, 'key', 'head') || noWork(b) || (() => {
+    const dir = workOf(b)
+    const refused = (reason) => ({ landed: false, reason })
+    if (headRef(dir) !== `refs/heads/${b.branch}`) return refused(`the delivery worktree has ${checkedOut(dir)} checked out, not ${b.branch}`)
+    const files = changedFiles(dir)
+    if (files.length) return refused(`the delivery worktree has ${uncommitted(files)}: what lands must be what was checked, so work-clean it and check it again`)
+    const at = revOf(dir, 'HEAD')
+    if (at !== p.head) return refused(`the delivery worktree is at ${short(at)}, not at ${short(p.head)}, the commit that was checked`)
+    const landed = landedOf(b)
+    if (!isAncestorIn(b.root, landed, p.head)) return refused(`${short(p.head)} does not descend from ${short(landed)}, the landed commit of ${b.branch}`)
+    const base = landed === p.head ? (marker && marker.base) || landed : landed
+    if (landed !== p.head) {
+      mark({ base })
+      b.git(['update-ref', landedRefOf(b), p.head, revOf(b.root, landedRefOf(b))])
+    }
+    const landing = recordLanding(b, p.key, base, p.head)
+    if (landing.ok === false) return landing
+    tryRun('git', ['-C', b.root, 'branch', '-D', `story/${p.key}`])
+    tryRun('git', ['-C', b.root, 'update-ref', '-d', baseRefOf(p.key)])
+    fs.rmSync(taskPathOf(b), { force: true })
+    return { landed: true, base, final: p.head }
+  })(),
+
+  // Takes an unfinished task's work off deliver/<slug>, for every way a task
+  // ends without landing: its commits go on story/<key>, with the commit they
+  // were made on in refs/omni/base/<key>, for task-open to bring back, and
+  // only then the folder goes back to that commit, on the branch and clean.
+  // What was uncommitted is thrown away, as park throws it away. The commits
+  // are those of the folder's HEAD, or of the branch where HEAD has none, as
+  // in a folder work-base left detached. What would stop the reset goes
+  // first: an index.lock a stopped command left, a rebase in progress, whose
+  // abort gives the task's commits back, and a cherry-pick in progress,
+  // which keeps what it picked. Safe to repeat: after the reset neither HEAD
+  // nor the branch is past the base, so story/<key> stays where the first
+  // try put it, and shelved counts what it keeps. A key that is not the task
+  // open in the folder has nothing to shelve.
+  'task-shelve': (b, p) => missing(p, 'key') || (() => {
+    const dir = workOf(b)
+    const story = `story/${p.key}`
+    const kept = () => {
+      const from = revOf(b.root, baseRefOf(p.key))
+      return from && hasBranch(b.root, story) ? Number(b.git(['rev-list', '--count', `${from}..refs/heads/${story}`]).trim()) : 0
+    }
+    const record = readJson(taskPathOf(b))
+    if (!record || record.key !== p.key) return { shelved: kept(), discarded: [], count: 0, nothing: true, reason: record ? `the task open in ${dir} is ${record.key}, not ${p.key}` : `no task is open in ${dir}` }
+    const not = noWork(b)
+    if (not) return not
+    const lock = indexLockIn(dir)
+    if (lock) fs.rmSync(lock, { force: true })
+    tryRun('git', ['-C', dir, 'rebase', '--abort'])
+    tryRun('git', ['-C', dir, 'cherry-pick', '--quit'])
+    const files = changedFiles(dir)
+    const keep = [revOf(dir, 'HEAD'), tipOf(b)].find((c) => c !== record.base && isAncestorIn(b.root, record.base, c))
+    if (keep) {
+      b.git(['branch', '-f', story, keep])
+      b.git(['update-ref', baseRefOf(p.key), record.base])
+    }
+    if (headRef(dir) !== `refs/heads/${b.branch}`) b.git(['-C', dir, 'checkout', '-q', '-f', b.branch])
+    workAt(b, record.base)
+    fs.rmSync(taskPathOf(b), { force: true })
+    return { shelved: kept(), discarded: files.slice(0, LISTED), count: files.length }
   })(),
 
   // Whether the track's tests are due, written once at its end: when no task
@@ -2499,7 +2822,7 @@ const STEPS = {
 }
 // The steps whose bodies are recorded under their opId, so that a repeat does
 // not write twice. The others only read, or wait: a repeat runs them again.
-const WRITES = new Set(['claim', 'rework', 'release', 'move', 'block', 'unblock', 'finding', 'decision', 'obligations', 'files', 'thread-open', 'question-ask', 'park', 'unblock-pass', 'retry-pass', 'worktree', 'clarity-record', 'checks-set', 'job-start', 'job-kill', 'lane-prepare', 'lane-clean', 'lane-base', 'lane-reset', 'lane-candidate', 'lane-land', 'tests-land', 'design-export', 'setup-check', 'setup-land', 'repo-open', 'finish'])
+const WRITES = new Set(['claim', 'rework', 'release', 'move', 'block', 'unblock', 'finding', 'decision', 'obligations', 'files', 'thread-open', 'question-ask', 'park', 'unblock-pass', 'retry-pass', 'worktree', 'clarity-record', 'checks-set', 'job-start', 'job-kill', 'lane-prepare', 'lane-clean', 'lane-base', 'lane-reset', 'lane-candidate', 'lane-land', 'task-open', 'task-ready', 'work-base', 'work-back', 'work-clean', 'task-land', 'task-shelve', 'tests-land', 'design-export', 'setup-check', 'setup-land', 'repo-open', 'finish'])
 
 // ---- start: the lock, reconcile, the deliver branch, the checks ------------
 // A start repeated by a retried courier comes within minutes of the first.
