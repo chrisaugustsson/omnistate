@@ -11,8 +11,8 @@ parts). The run ends with that branch pushed and one pull request per
 repository, whose text is the report. Only the human starts it, never another
 skill or workflow. Here a task is a story record on the board: the commands
 (`omni story ...`), the keys and the helper's steps still say story. The
-script holds the flow, but it can run no command itself: every git, omni, gh
-and check command runs in its host helper, `workflows/deliver-step.mjs`,
+script holds the flow, but it can run no command itself: every git, omni and
+gh command runs in its host helper, `workflows/deliver-step.mjs`,
 which a cheap courier agent runs for each step. The helper's header describes
 that protocol and every step; the script's `meta` sums up a run.
 
@@ -25,7 +25,7 @@ story's claim comes with its context and its opening in the delivery folder
 (`task-open`), an implementer's decisions with `task-ready`, the story's files
 with its move to implemented, the claim for testing with `task-ready` and the
 context, and `work-back` and `work-clean` with `task-land`.
-A clean story takes 10 courier calls from its claim to its landing; with a
+A clean story takes 7 courier calls from its claim to its landing; with a
 call for every step, and its tests written per story, a story took 23.
 
 A courier copies the helper's whole answer back, and a long answer does not
@@ -46,9 +46,9 @@ holds:
   with `omni doc read <doc> --node <id>`, not the whole docs, which can be
   hundreds of KB. The clarity check reads the spec, architecture and db docs
   whole.
-- An agent that needs a check's output reads the job's log by the path the
-  prompt names. A finding about a check names the job, and the helper adds
-  the end of its log.
+- The workflow runs no check command of its own, so no check's output goes
+  through a courier: the verifier runs the code's checks and returns each
+  with its evidence, which a finding takes from the verifier's result file.
 - The helper writes the report's lists of the tasks that wait, failed or were
   not started, and the questions they wait on, from the board.
 
@@ -131,12 +131,12 @@ for a new project, in its folder (see A new project):
   start when it cannot write there.
 - A project with a heavy setup per worktree, such as dependencies to install
   or a long first build, warms the delivery worktree, `<stories dir>/_deliver`,
-  before its first run: the first `fast` there starts cold, and has 45
-  minutes, the limit of a job, to finish. Make the worktree with
+  before its first run: the first verifier's checks there start cold
+  otherwise. Make the worktree with
   `git worktree add --detach ../<repo>-stories/_deliver`, then run the setup
-  and `fast` in it once by hand. A run's start keeps that worktree, checks
-  `deliver/<slug>` out in it, and its clean leaves ignored build caches in
-  place.
+  and the code's checks in it once by hand. A run's start keeps that
+  worktree, checks `deliver/<slug>` out in it, and its clean leaves ignored
+  build caches in place.
 
 Then ask Claude to run the workflow `omni-deliver` with the Workflow tool, with
 args such as `{"feature": "Rename a project", "storyLimit": 3}`:
@@ -148,7 +148,7 @@ args such as `{"feature": "Rename a project", "storyLimit": 3}`:
 | `storyLimit` | none | the most stories the run takes, for a first run on a feature |
 | `force` | false | takes over the lock of a run the human knows is dead |
 | `clarity` | true | `false` skips the clarity phase: no clarity check runs in that run, the stories go straight to delivery, and the report's notes say that clarity was skipped |
-| `checks` | none | check commands on top of those in `.omni.toml` (see The checks) |
+| `checks` | none | no effect: the workflow runs no check command of its own (see The checks), and the report's notes say so when it is passed |
 | `models` | see below | the model of a role: `clarity`, `council`, `impl`, `implRetry`, `review`, `verify`, `tests`, `final`, `docs` or `courier` |
 | `agentTypes` | `omni-<role>` | the agent type of a role (see The agent types); `implRetry` is set apart from `impl` |
 | `helper` | `~/.claude/omni/deliver-step.mjs` | another path to the helper |
@@ -168,14 +168,12 @@ which git ignores.
 ## What a run does
 
 - **Start.** The helper takes the lock, sets `deliver/<slug>` and its delivery
-  worktree (see Landing on deliver/<slug>), reads the checks and opens the
-  run's thread, `Run <run id>`. It releases the stories a dead run still
-  holds, stops the jobs of earlier runs that still run, and puts the delivery
-  worktree in order with `reset --hard` and `clean -fd`, never `-x`, so that
-  ignored build caches stay warm, unless a task is in progress there (see A
-  run that died). Where the project sets `stack_down`, the run then runs it
-  once, since a run that was killed can have left a stack up. In a setup run
-  the start does nothing with git (see A new project).
+  worktree (see Landing on deliver/<slug>) and opens the run's thread,
+  `Run <run id>`. It releases the stories a dead run still holds, and puts
+  the delivery worktree in order with `reset --hard` and `clean -fd`, never
+  `-x`, so that ignored build caches stay warm, unless a task is in progress
+  there (see A run that died). In a setup run the start does nothing with
+  git (see A new project).
 - **Unblock.** A blocked task whose questions are all answered gets each
   answer as a decision, its open findings resolved, and is unblocked, with a
   new round of tries (see Questions). Then each task parked after its last try is
@@ -237,9 +235,9 @@ which git ignores.
 - **Report.** Once every clarity check and the track's tests have ended, a
   check of the user journeys across the stories landed, in the delivery
   worktree at the landed commit, then `finish`: the report, the push and the
-  pull request (see The pull request). The journeys check runs none of the
-  checks, since an agent's Bash call stops after 10 minutes: it is told the
-  result of the run's last one.
+  pull request (see The pull request). The journeys check runs the code's
+  checks itself, as the verifiers do (see The checks), and says in its
+  report what it ran and how each ended, or that it ran none.
 
 The run does not wait for answers: the next run's Unblock takes them.
 
@@ -271,13 +269,12 @@ its base, the landed commit it started from.
    it built, and reads every earlier finding, by attempt, on the board.
    Implementers write no tests. One may start the app from the folder to look
    at what it built, since no other story is built or tested at the same
-   time: with the commands the track's `Test rig` gives, else `stack_up`,
-   else the project's `Setup` doc, else its own files; where the project sets
-   `stack_down`, the run runs it after each implementer. For a story that
+   time: with the commands the track's `Test rig` gives, else the project's
+   `Setup` doc, else its own files. For a story that
    builds or changes a screen it opens that screen, in a headless browser
    when the machine has one, and compares it with the design boards. It stops
    everything it started before it returns, and runs neither the stack tests
-   nor the full check command, which the run runs after the review.
+   nor the full checks, which the story's verifier runs after the review.
    An implementer of a task that
    covers nodes of the behaviour tree reads them before it writes code, and
    returns `nodes`: each answered question and rule on them, with where the
@@ -297,22 +294,21 @@ its base, the landed commit it started from.
    obligations are not judged.
 3. **Testing,** in the same folder.
    - `task-ready` gives the head to judge.
-   - The checks `fast`, `stack_up` and `stack` run there, in that order, as
-     jobs. The run's first `stack_up` comes after `stack_reset`, when it is
-     set, for what a run that was stopped left on the stack.
-   - A verifier exercises every criterion but the test obligations and the
-     write-back, on the stack that `stack_up` started, and compares the built
+   - A verifier runs the code's checks there itself, lint, typecheck and
+     the tests, and returns each with how it ended (see The checks).
+   - It exercises every criterion but the test obligations and the
+     write-back, starting what the story needs running as the track's
+     `Test rig` says, else with the start command of the project's `Setup`
+     doc or its own files, and compares the built
      screen with each design board the story links (see The design check).
+     It stops everything it started before it returns, so nothing runs
+     between two stories.
    - `work-back` and `work-clean` put the folder back on the branch at the
-     head that was judged, without what a check or the verifier left or
+     head that was judged, without what the verifier left or
      committed there, and `task-land` lands that head: the landed ref moves
      to it and the story is done. A folder that `task-land` refuses all the
      same, such as one a process an agent left running wrote to in between,
      is put back once more, and the story lands from that.
-   - A turn whose `stack_up` ran ends with `stack_down`, where the project
-     sets one, however the turn ended: landed, sent back, stopped or failed
-     on an error. The stack lives only inside one turn, and the next story's
-     `stack_up` starts it again.
    - Once the story has landed and its turn has ended, a docs agent writes
      its changes into `Operations` and `Tables` (see The write-back), before
      the next story is taken.
@@ -362,14 +358,15 @@ once, for the whole feature:
   decisions, and the regression-test policy, with the
   tests covering the track as a whole. It never asks a question: a row the
   stories do not settle gets no test.
-- `work-clean`, which throws away what the author left uncommitted and keeps
-  its commits, its check as a job in the folder, `work-clean` again and
+- The author runs the check of its tests itself, once it has committed, and
+  returns how it ended. When it passed: `work-clean`, which throws away what
+  the author left uncommitted and keeps its commits, and
   `tests-land`, which moves the landed ref and `refs/omni/tests/<slug>` to
   the folder's HEAD, with no write to the board; with no commit, nothing
   lands and the tests ref moves to the landed commit. The report's Built list
   names them as the track's tests.
-- A red check or a refused landing gets the author once more, with the
-  reason. A second failure, a defect, a question, a blocked author and one
+- A red check, one the author does not say the end of, or a refused landing
+  gets the author once more, with the reason. A second failure, a defect, a question, a blocked author and one
   that returns nothing drop the tests: `work-clean` takes their commits off
   the branch, back to the landed commit, the stories stay done, and the notes
   say why.
@@ -379,31 +376,31 @@ once, for the whole feature:
 
 What sends a story back:
 
-- A failed review or verification, a criterion not met or a difference from
-  a design board, uses one of the story's tries in its round. One helper
+- A failed review or verification, a criterion not met, a check of the code
+  that failed or a difference from a design board, uses one of the story's
+  tries in its round. One helper
   step, `rework`, moves it from where it failed to the backlog and
   claims it again, and its next implementer goes on in the same folder, on
   top of what it built. After the last, the story is parked (see Parking).
-- A failed check runs once more on the code without the story: `work-clean`
-  and `work-base` detach the folder at the landed commit, the check runs
-  again, after `stack_reset` when the check is `stack_up` or `stack` (see The
-  checks), and `work-back` puts the folder on the branch again. When it
-  passes there, the failure is the story's, and uses an attempt. When it
-  fails there too, the trouble is not the story's: testing stops in that
-  repository for the rest of the run, which the report's notes say, and the
-  story goes back to reviewed with no attempt used. A story taken after that
-  is still implemented and reviewed, and waits in reviewed for the next run.
-  For a stack check, the note names the likely cause: a story left
-  state on the stack, which `stack_reset` (or `stack_up`) should reset.
+- A check of the code that the verifier ran and that failed is a finding,
+  ``The check `<command>` failed: <evidence>``, in the same try as the
+  criteria not met and the board differences of that turn. The workflow does
+  not run it again on the code without the story: a check that is red on the
+  landed code costs each story a try until it is fixed. A verifier that
+  returns no check at all lands nothing: its story goes back to reviewed
+  with no attempt used, which the report's notes say.
 - A verifier that could not exercise the story for a cause outside its diff,
   such as a browser session that is gone (a redirect to `/login`) or a stack
   that does not serve an API the criteria need, returns `blocked` with the
   reason. Its criteria and boards are not read: the story goes back to
-  reviewed with no attempt used and no finding, as when a failed check fails
-  on the landed commit too, and the run goes on with the next story. The
+  reviewed with no attempt used and no finding, and the run goes on with the
+  next story. The
   report's notes name the story and the reason. A second story blocked so in
   the run stops testing for the rest of the run, as the same error stopping a
-  second story stops new claims. A defect of the story itself, such as a page
+  second story stops new claims: a story taken after that is still
+  implemented and reviewed, and waits in reviewed for the next run. A check
+  of the code that cannot run for such a cause, such as a database that is
+  down, is `blocked` too. A defect of the story itself, such as a page
   or an endpoint its diff adds that fails, is never `blocked`: it is a
   criterion not met.
 - Work that `task-ready` cannot give to a judge, after the implementer or at
@@ -424,14 +421,7 @@ What sends a story back:
 None of these opens a thread: the run's trouble is a line in its report.
 
 After a failure in the test turn, the folder goes back to the story as it
-was judged, and when the stack holds the story's build, `stack_reset` (when
-set) runs there, so that the next `stack_up` does not meet what the story
-left in the stack. The stack is not built again: the turn ends with
-`stack_down`, where set, and the next turn's own `stack_up` starts it. A
-story that fails at `fast` never started the stack, and nothing is reset or
-stopped at the end of its turn. When the turn stops on an error, a check
-still running is stopped first, so that it never runs beside the next
-story's checks.
+was judged.
 
 ## Landing on deliver/<slug>
 
@@ -506,8 +496,8 @@ part's repository.
   and nobody has merged yet. So when one run lands the other part's task and
   leaves the start track's task parked or waiting on a question, the next
   run still takes that repository's lock, puts its delivery worktree at the
-  landed code, gives its checks the `OMNI_PART_*` variables, tells its
-  verifier, and updates that repository's pull request. While a task of the
+  landed code, tells its verifier where that code is, and updates that
+  repository's pull request. While a task of the
   start track is open, `start` looks for such blockers on every task of the
   track that is not cancelled, its done ones too, and on through the done
   blockers a done blocker had itself: the task that waited on the other part
@@ -521,17 +511,14 @@ part's repository.
 - **Repositories.** Each repository of a unit other than the start's gets what
   the start's gets: the lock, under the same run, `.omni/` excluded, its
   stories folder beside it, `deliver/<slug>` with the slug of the start track,
-  so that one run has one branch name everywhere, its delivery worktree and
-  its checks. Several units can share a repository, the start's too.
-- **The other parts' landed code.** Every check the run starts has, for each
-  such unit's part, `OMNI_PART_<PART>_ROOT`, the delivery worktree of that
-  part's repository, and `OMNI_PART_<PART>_DIR`, the part's folder in it
-  (`<PART>` upper cased, other characters than A-Z and 0-9 as `_`). That
-  folder is at its landed commit whenever a task of another repository runs:
-  a task that lands leaves it there, and one that ends any other way is
-  shelved. So the start repository's `stack_up` can run the other
-  repositories' landed code, e.g.
-  `HELIOS_DIR=$OMNI_PART_XTOOL_API_ROOT pnpm dev:wision --local-xtool`.
+  so that one run has one branch name everywhere, and its delivery worktree.
+  Several units can share a repository, the start's too.
+- **The other parts' landed code.** The delivery worktree of each such
+  unit's repository is at its landed commit whenever a task of another
+  repository runs: a task that lands leaves it there, and one that ends any
+  other way is shelved. The verifier of a task in the start repository is
+  told each of those folders, and runs the other part's landed code from
+  there where the task needs that part running.
 - **Steps.** A helper step of a task on a unit's track carries that track, and
   runs in its repository. The run's own files stay in the start's folder.
   `list` gives the units' tasks first, since the start track's wait on them;
@@ -540,11 +527,12 @@ part's repository.
 - **The script** sends every step of a unit's task with its track, as `list`
   and the passes name it (`trackOf`). The task's agents work in its
   repository's delivery worktree, read it with
-  `OMNI_TRACK` set to its track, and its checks are its repository's own. The
+  `OMNI_TRACK` set to its track, and its verifier runs the checks of its
+  repository's code. The
   run still builds one task at a time across repositories,
-  but a check that fails on a repository's landed code stops testing in that
+  but testing that stops in one repository stops in that
   repository only. The verifier of a task in the start repository is told
-  that its stack runs the other repositories' landed code from their delivery
+  where the other repositories' landed code is, in their delivery
   worktrees. The write-back of a unit's task goes into the start track's
   `Operations` and `Tables`, whose how covers the whole change, from the diff
   in the task's repository.
@@ -580,8 +568,8 @@ not done or cancelled, a run on the feature is a setup run, whether the folder
 has a repository or not:
 
 - `start` takes the lock, opens the Run thread and probes the stories folder,
-  and does nothing with git: `branch`, `tip` and `dir` are null and the
-  checks empty. The root is the top folder of the checkout the current folder
+  and does nothing with git: `branch`, `tip` and `dir` are null.
+  The root is the top folder of the checkout the current folder
   is in, else the current folder. A setup run started inside another checkout
   works in the folder `omni link` matches for the project, and is refused,
   naming that folder, when it is started anywhere else.
@@ -589,19 +577,21 @@ has a repository or not:
   worktree, no branch of its own, no reviewer, no test author, no clarity
   check and no docs agent, and no other task is claimed before it has
   landed. One implementer runs `git init` unless the folder is the top of a
-  repository already, sets up the stack the Project spec names, writes
-  `.omni.toml` with a `fast` check, adds `.omni/` to `.gitignore`, commits,
+  repository already, sets up the stack the Project spec names, gives the
+  project a command for its lint or typecheck and one for its tests, adds
+  `.omni/` to `.gitignore`, commits,
   and last writes the project-level `Setup` doc (pillar `architecture`): the
-  folders, the libraries, and the commands to start the app and to run the
-  tests.
-- `setup-check` then wants a repository with a commit, nothing uncommitted
-  outside `.omni/`, and a `fast` command; `fast` runs as a job in the folder,
-  and one verifier exercises the task's criteria there. Each failing step is
+  folders, the libraries, and the commands to start the app and to check the
+  code.
+- `setup-check` then wants a repository with a commit and nothing uncommitted
+  outside `.omni/`; one verifier runs the code's checks in the folder, as
+  the `Setup` doc or the project's own files give them,
+  and exercises the task's criteria there. Each failing step is
   a finding and uses a try; after the third the task is parked.
 - Once checked, `setup-land` records the repository's files on the task,
   ticks its criteria and makes it done; the report lists it under Built with
   the commits up to its head. `repo-open` does what `start` does with git in
-  any other run: `deliver/<slug>` at HEAD, the checks and the delivery
+  any other run: `deliver/<slug>` at HEAD and the delivery
   worktree.
   The other tasks then run the normal way, in the same run.
 - A setup task that does not land, or is blocked on a question, ends the run
@@ -611,8 +601,9 @@ A folder without a repository whose feature has no such task is refused,
 with the reason and a pointer to split the feature with omni-stories first.
 
 Every later implementer and verifier is told to read the `Setup` doc, whose
-ID `start` and `repo-open` give. A verifier in a project with no stack
-command starts the app itself, with the start command the `Setup` doc gives.
+ID `start` and `repo-open` give. A verifier on a track with no `Test rig`
+starts the app itself, with the start command the `Setup` doc gives, and
+takes the code's checks from that doc too.
 
 ## Questions
 
@@ -665,7 +656,11 @@ omni-stories saves it. `context` gives those links as `boards`, at most 20.
   differences. A difference is one of: a part missing, a part extra, another
   order or place, other text, a missing state, a colour that is not the
   board's, a type style that is not the board's. Size and position are not
-  compared.
+  compared. It goes through each board whole before it returns: for every
+  layer of the part the task builds, it holds the text, the colour and the
+  type style in the board's tags against the built element, and it lists
+  every difference in the one turn, since each one left out costs the task
+  another try.
 - Every difference is a finding, `Differs from the board ...`, and sends the
   task back, using the same try as the criteria not met.
 - A board the verifier did not compare, for one because it found no way to
@@ -702,8 +697,7 @@ report, stays.
 
 ## The pull request
 
-`finish` is the only step that pushes. In order, it stops the run's jobs that
-still run, writes the report, pushes the landed commit, `refs/omni/landed/<slug>`,
+`finish` is the only step that pushes. In order, it writes the report, pushes the landed commit, `refs/omni/landed/<slug>`,
 as `deliver/<slug>` to the remote of the base
 branch (its `branch.<base>.remote`, else `origin`), and opens one pull request
 into the base with `gh pr create`, titled with the feature's name, or updates
@@ -763,58 +757,43 @@ A feature whose how has the docs `Operations` (pillar `architecture`) or
 
 ## The checks
 
-A run's checks come from the `[checks]` table of the project's `.omni.toml`,
-which the run's start reads with `omni checks --json`. `args.checks` sets
-others on top, for one run. The workflow treats every check as optional: one
-that is unset, or set to an empty command in `args.checks`, is skipped, and the
-prompts leave it out.
+The workflow runs no check command of its own, and reads no `[checks]` table
+from `.omni.toml`: the commands that check a project belong to its
+repository and to the track's `Test rig`, and the agents run them.
 
-| Check | Run by | What for |
-| --- | --- | --- |
-| `fast` | the test turn, as a job | the project's own tests and checks |
-| `stack_up` | the test turn, as a job | builds and starts the test stack from the delivery worktree |
-| `stack` | the test turn, as a job | the tests that need the stack |
-| `stack_reset` | the test turn, as a job | resets the test stack's state, such as its database, before the run's first `stack_up`, before a stack check runs again on the landed commit, and after a failure of a story whose build the stack holds |
-| `stack_down` | the run, as a job | stops the test stack: once at the start, for what a killed run left up, after each implementer, who may have started the app, and at the end of each turn whose `stack_up` ran, however the turn ended; without it the stack runs on between the stories and after the run |
-| `seed` | the verifier | a credential on the test stack: it prints what to sign in with |
-| `lint` | the verifier | a criterion about lint, which the verifier checks by running it; the turn's own checks it never runs again, since they passed on the same tree |
+- **The code's checks** are the commands that check the code with nothing
+  running: lint, typecheck and the tests. The verifier of each story runs
+  them itself, in the delivery worktree: as the track's `Test rig` doc
+  (pillar architecture, which the `omni-proof` skill writes) lists them
+  under `The code's checks`, or, on a track without a rig, as the project's
+  `Setup` doc or its own files give them. It runs each to its end, a long
+  one in the background while it waits for it, and returns each in `checks`
+  as `{command, ok, evidence}`: the summary line of one that passed, the
+  failing lines of one that did not.
+- A check that failed is a finding, ``The check `<command>` failed:
+  <evidence>``, whose text the helper reads from the verifier's result file.
+  It sends the story back with a try used, together with the criteria not
+  met and the board differences of the same turn. A verifier that returns no
+  check at all lands nothing: its story goes back to reviewed with no try
+  used, and the report's notes name it.
+- A check that cannot run for a cause outside the story's code, such as a
+  database that is down, is no failed check: the verifier returns `blocked`
+  (see What sends a story back).
+- **What a story needs running**, the verifier starts itself and stops again
+  before it returns, so nothing runs between two stories: on a track with a
+  `Test rig`, what the story's probes need, with the repository's own
+  scripts; else with the start command of the `Setup` doc, the Project spec
+  or the project's own files. The implementer follows the same sources when
+  it starts the app to look at what it built.
+- **The others.** The setup task's verifier runs the code's checks of the
+  new project the same way. The track's test author runs the check of its
+  tests itself and returns how it ended, in `checked`. The journeys check
+  runs the code's checks on the landed commit, and its report says what it
+  ran and how each ended, or that it ran none; a check it ran that failed
+  makes the run not healthy.
 
-On a track with a doc titled `Test rig` (pillar architecture), which the
-`omni-proof` skill writes, the test turn runs `fast` only. The verifier reads
-the rig, starts what the story's probes need with the repository's own
-scripts, and stops it again, so nothing runs between two stories. At the end
-of the turn, however it ended, the run runs `stack_down` once more, where the
-project sets one, in case the verifier stopped nothing.
-
-Every check of a story has `OMNI_STORY` (the story's key) and `OMNI_RUN`
-(the run) in its environment, and the verifier runs the seed with them too,
-so that a project can tell stories and runs apart: a seed that makes a user
-of its own for each story, for one. A run across parts adds the
-`OMNI_PART_*` variables (see A slice across parts).
-
-The omni CLI on main requires `fast`, `stack_up` and `stack`, and gives only
-those three. The branch `omni-checks-optional` makes every check optional and
-passes the others through. Until it is merged, `args.checks` is how a run gets
-`stack_reset`, `seed` and `lint`.
-
-Every check runs as a job: a detached supervisor runs the command in the
-delivery worktree, in a process group of its own and with no standard input, and logs
-its output under `.omni/runs/<run>/jobs/`. The courier that starts a job
-waits for it too, up to 8 minutes, so a check that ends within that takes one
-call; while the job still runs, a courier waits again, up to 8 minutes at a
-time. A job has 45 minutes: past that, its group gets SIGTERM,
-then SIGKILL 10 s later, and the check counts as failed. Its finding quotes the
-end of the log, which the helper reads, and which says that the job ran past
-its limit. A workflow
-stopped from outside leaves its jobs running, and the next start stops them;
-finish stops those of its own run.
-
-A stopped check can leave behind what it started outside its process group,
-such as the container of a `docker compose run`, which runs in Docker's VM.
-Cleaning that up is the project's job, in its `stack_up` or a preflight. This
-repo's `stack_up` does not do it yet: a `stack` check stopped at its limit can
-leave its test container running, which
-`docker ps --filter label=com.docker.compose.project=omnistate-test` lists.
+`args.checks` is still accepted and has no effect, which the report's notes
+say. The CLI's `omni checks` is not part of a run.
 
 ## The lock
 
@@ -832,15 +811,15 @@ only.
 
 `.omni/` also holds the clarity cache, `clarity.json`, and a folder for each
 run, `.omni/runs/<run>/`: the payloads in flight, the agents' results, the
-record of applied steps, the jobs with their logs, the timings and the report.
+record of applied steps, the timings and the report.
 A run's start adds `.omni/` to `.git/info/exclude` when git does not ignore it
 already; this repo's `.gitignore` does.
 
 ## The report and the timings
 
-The helper records the start and the end of every step and every job in
+The helper records the start and the end of every step in
 `.omni/runs/<run>/timings.jsonl`. Every run that started ends with `finish`,
-after an error too: it stops the run's jobs that still run, writes the report,
+after an error too: it writes the report,
 pushes and opens or updates the pull request (see The pull request), writes
 the report to `.omni/runs/<run>/report.md`, posts it on the run's thread, and
 gives the lock up. When the post fails, the file still holds the report.
@@ -862,8 +841,7 @@ from it as unknown, which the report says. It has, in order:
 - Waiting on a question: each open question, with its node and its
   recommendation, or the open thread, from the board;
 - Failed: the tasks parked after their last try, with the last try's findings, and
-  those stopped on an error, with the error; a finding is listed without the
-  end of a failed check's output, which the board keeps with it;
+  those stopped on an error, with the error;
 - Waiting for another task: the backlog tasks held through `blocked_by` by a
   task that waits or failed, with the keys they wait for;
 - Not started: the rest of the backlog;
@@ -873,14 +851,14 @@ from it as unknown, which the report says. It has, in order:
 - how many questions the council settled, how many of those by a majority of
   2, and how many it sent to the human;
 - the journeys check;
-- the timings: for each story its total time, its time in each stage, and
-  each of its jobs by name. A time with (n) after it adds up n of them.
+- the timings: for each story its total time and its time in each stage. A
+  time with (n) after it adds up n claims of the stage.
 
 ## Limits
 
 - **The agent cap.** The runtime stops a workflow at 1000 agent calls,
   couriers included. A story that fails its test turn three times makes about
-  50; one took 89 when every step had a call of its own, which is where the 90
+  40; one took 89 when every step had a call of its own, which is where the 90
   set aside for a story comes from. A run takes a new story only while its
   calls leave room under 900 for it, at 90, and for the
   clarity checks in flight, at 20 each; a story that
@@ -890,8 +868,8 @@ from it as unknown, which the report says. It has, in order:
   long feature takes more than one run: the report says when a run stopped
   for the cap, and the next run carries on.
 - **Small machines.** The runtime runs at most min(16, CPUs - 2) agents at
-  once, couriers included. With 4 CPUs that is 2, and a courier waiting on a
-  check holds one of them. The run still finishes, just slowly.
+  once, couriers included. With 4 CPUs that is 2. The run still finishes,
+  just slowly.
 
 ## The test stack
 
@@ -902,7 +880,7 @@ projects of the same `docker-compose.yml`:
 | Project | Address | Holds | Started by |
 | --- | --- | --- | --- |
 | `omnistate` | http://omnistate.localhost | the board the run claims stories from, and the human's data | `docker compose up` (never a run) |
-| `omnistate-test` | http://omnistate-test.localhost | the build of the story in the delivery worktree, or of what landed on `deliver/<slug>`, and whatever the stack tests wrote | the test turn's `stack_up` check |
+| `omnistate-test` | http://omnistate-test.localhost | the build of the story in the delivery worktree, or of what landed on `deliver/<slug>`, and whatever the stack tests wrote | a story's verifier, with `make test-stack-up` |
 
 Both route through the edge (`docker/edge/README.md`); without it they are
 http://localhost:8420 and http://localhost:8421. Each project has volumes of its
@@ -910,24 +888,28 @@ own (`omnistate-test_postgres-data`, `omnistate-test_rustfs-data`,
 `omnistate-test_test-target`, `omnistate-test_test-cargo-registry`), so nothing
 a run builds, migrates or writes reaches the board.
 
-This repo's `.omni.toml` sets three checks. `fast` runs lint, the WebAssembly
-renderer's build, and the Rust, web and workflow tests. The stack checks are:
+The workflow starts neither. A story's verifier starts the test stack, with
+the commands the track's `Test rig` or the project's `Setup` doc gives. In
+this repo they are:
 
-- `stack_up`: `OMNI_PORT=8421 docker compose -p omnistate-test up --build --wait --detach proxy`
-- `stack`: `OMNI_PORT=8421 docker compose -p omnistate-test run --rm test`
+- `make test-stack-up`: `OMNI_PORT=8421 docker compose -p omnistate-test up --build --wait --detach proxy`
+- `make test-stack`: `OMNI_PORT=8421 docker compose -p omnistate-test run --rm test`, the tests that need the stack
 
-They run in the delivery worktree, so `stack_up` builds the images from the
-tree there. The same two stack steps are `make test-stack-up` and
-`make test-stack` for running them by hand. The test turn runs `fast` first and
-`stack_up` only after it passed: the web image copies `web/public/render`,
-which the fast command's `make render-wasm` rebuilds, so a stack built at the
+The verifier runs them in the delivery worktree, so the images are built from
+the tree there. The code's checks with nothing running are lint, the
+WebAssembly renderer's build, and the Rust, web and workflow tests. They come
+before the stack is built: the web image copies `web/public/render`,
+which `make render-wasm` rebuilds, so a stack built at the
 same time served a stale renderer and the verifier checked the wrong build.
+This repo's `.omni.toml` still lists these commands under `[checks]`, for
+`omni checks`; a delivery run does not read it.
 
 ### A credential on the test stack
 
 The test stack starts with no users, and the permission classifier refuses an
 agent that writes into its database by hand. The verifier gets a credential
-from the run's `seed` check, which it runs in the delivery worktree. In this repo
+from the project's seed command, which the `Test rig` or the `Setup` doc
+gives and which it runs in the delivery worktree. In this repo
 that command is
 
 ```bash
@@ -943,17 +925,9 @@ the cookie `omni_session=<token>`; an agent route, and the omni CLI with
 rows live in the test database until `make test-stack-down` removes its
 volumes, and a NAME used before fails, since a user's email is unique.
 
-`.omni.toml` does not set it as the `seed` yet, so a run gets it, with a new
-NAME each time, through its args, with the `stack_reset` the next section
-explains:
-
-```json
-{"feature": "<name>", "checks": {"stack_reset": "make test-stack-down", "seed": "make test-stack-seed NAME=lane$(date +%s)", "lint": "make lint"}}
-```
-
-Without a seed, the verifier has no credential on the test stack. The seed
-runs with `OMNI_STORY` and `OMNI_RUN` set, but a story can run it more than
-once in a run, so the NAME above takes the time as well.
+Without a seed, the verifier has no credential on the test stack. A story can
+run it more than once in a run, so the verifier gives it a new NAME each
+time, such as the story's key with the time.
 
 ### Bringing the test stack down
 
@@ -961,38 +935,22 @@ once in a run, so the NAME above takes the time as well.
 make test-stack-down
 ```
 
-which is `docker compose -p omnistate-test down --volumes`. The next story's
-test turn (or `make test-stack-up`) creates it again from scratch; the first
+which is `docker compose -p omnistate-test down --volumes`. The next
+`make test-stack-up` creates it again from scratch; the first
 build after that compiles the test binaries into a fresh `test-target` volume,
 which takes a while.
 
 The API applies its migrations on start, and refuses to start on a database
 that holds a migration it does not carry, or one that changed after it was
-applied. So a story that is sent back after its `stack_up` leaves its
-migrations in the test database, which `deliver/<slug>` never got, and from
-then on `stack_up` fails for every tree without them. That is what
-`stack_reset` is for: the test turn runs it before a stack check runs again on
-the landed commit, and after a failure of a story whose build the stack holds, so that the
-rerun and the next `stack_up` start from an empty database and the failure
-stays the story's. It runs it before
-the run's first `stack_up` too, since a run that was stopped can leave a
-story's migrations behind, which the next run's first story would otherwise
-pay an attempt for. With `make test-stack-down` as `stack_reset`, each reset
-also drops the build caches, and the `stack_up` after it compiles the test
-binaries again.
-
-Without a `stack_reset`:
-
-- after the failure, the next story's `stack_up` fails on the story and on
-  the landed commit, which stops testing, as trouble that is not the story's;
-- a story with a migration whose `stack` check fails stops testing at once,
-  since the rerun on the landed commit meets its migration, and it does so
-  again in every run after, with no attempt used.
-
-The report's note on the stop names that likely cause, and
+applied. So a story that is sent back after its build ran on the test stack
+leaves its migrations in the test database, which `deliver/<slug>` never
+got, and from then on the stack does not start for any tree without them.
 `docker compose -p omnistate-test logs api` shows it: `migration <n> was
-previously applied but is missing in the resolved migrations`. Run
-`make test-stack-down` before the next run.
+previously applied but is missing in the resolved migrations`. The workflow
+resets nothing itself. A verifier that meets this for a migration its own
+story does not carry returns `blocked`, since the cause is outside the
+story's diff, and the story uses no try. Run `make test-stack-down` before
+the next run.
 
 ## The next stack
 

@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { fnv1a, prBody, TEST_OBLIGATION, testQuestion, waitSeconds, WRITE_BACK, writeBackQuestion } from "./deliver-step.mjs";
+import { fnv1a, prBody, TEST_OBLIGATION, testQuestion, WRITE_BACK, writeBackQuestion } from "./deliver-step.mjs";
 
 const helper = fileURLToPath(new URL("./deliver-step.mjs", import.meta.url));
 const fakeOmni = fileURLToPath(new URL("./fixtures/fake-omni.mjs", import.meta.url));
@@ -63,20 +63,7 @@ function scratch(t, stories = [], threads = [], extra = {}, options = {}) {
   writeFileSync(join(bin, "omni"), `#!/bin/sh\nexec "${process.execPath}" "${fakeOmni}" "$@"\n`);
   chmodSync(join(bin, "omni"), 0o755);
   const statePath = join(root, "omni-state.json");
-  writeFileSync(statePath, JSON.stringify({ stories, threads, calls: [], checks: { fast: "true", stack_up: "true", stack: "true" }, ...linked, ...extra }));
-  // A job a test left running is stopped, with its supervisor, before its folders go.
-  t.after(() => {
-    for (const run of existsSync(join(repo, ".omni", "runs")) ? readdirSync(join(repo, ".omni", "runs")) : []) {
-      const dir = join(repo, ".omni", "runs", run, "jobs");
-      for (const name of existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith(".job.json")) : []) {
-        const job = JSON.parse(readFileSync(join(dir, name), "utf8"));
-        if (existsSync(join(dir, name.replace(/\.job\.json$/, ".json")))) continue;
-        for (const pid of [job.pgid > 0 ? -job.pgid : null, job.supervisor > 0 ? job.supervisor : null]) {
-          if (Number.isInteger(pid)) try { process.kill(pid, "SIGKILL"); } catch {}
-        }
-      }
-    }
-  });
+  writeFileSync(statePath, JSON.stringify({ stories, threads, calls: [], ...linked, ...extra }));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   const session = liveProcess(t);
@@ -216,19 +203,6 @@ const appliedOf = (dirs, run, step) => {
 };
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const runFile = (dirs, run, name) => join(dirs.repo, ".omni", "runs", run, name);
-const jobOf = (dirs, run, id) => JSON.parse(readFileSync(runFile(dirs, run, join("jobs", `${id}.job.json`)), "utf8"));
-// True once no process has that pid, or with a negative pid, that group.
-const gone = (pid) => { try { process.kill(pid, 0); return false; } catch (e) { return e.code === "ESRCH"; } };
-// The pid of the process that runs __supervise on this job file, as ps shows it.
-const supervisorOf = (jobFile) => {
-  const line = execFileSync("ps", ["-ax", "-ww", "-o", "pid=,args="], { encoding: "utf8" }).split("\n").find((l) => l.includes("__supervise") && l.includes(jobFile));
-  assert.ok(line, `no supervisor of ${jobFile}`);
-  return Number(line.trim().split(/\s+/)[0]);
-};
-async function eventually(check, ms = 5000) {
-  for (const end = Date.now() + ms; !check(); await pause(50)) if (Date.now() > end) return false;
-  return true;
-}
 
 // ---- the courier protocol -------------------------------------------------------
 
@@ -968,7 +942,7 @@ test("without OMNI_DELIVER_SESSION_PID the lock holds the nearest ancestor that 
   assert.deepEqual([directPid, readLock(dirs).pid], [process.pid, process.pid]);
 });
 
-// ---- start: ignored files, the deliver branch, the checks, the delivery worktree -----
+// ---- start: ignored files, the deliver branch, the delivery worktree -----------------
 
 test("start adds .omni/ to .git/info/exclude when nothing ignores it, and only once", (t) => {
   const dirs = scratch(t);
@@ -1047,14 +1021,6 @@ test("start stops with 'merge first' when deliver/<slug> and the checkout's HEAD
   assert.equal(existsSync(work(dirs)), false);
 });
 
-test("start gives the checks fast, stack_up, stack, stack_reset, stack_down, seed and lint as omni checks has them, each an empty string when unset", (t) => {
-  const dirs = scratch(t, [], [], { checks: { fast: "make fast", stack: "make stack", stack_reset: "make stack-down", seed: "make seed NAME=x" } });
-
-  const body = start(dirs);
-
-  assert.deepEqual(body.checks, { fast: "make fast", stack_up: "", stack: "make stack", stack_reset: "make stack-down", stack_down: "", seed: "make seed NAME=x", lint: "" });
-});
-
 test("start gives as setup the first app-level architecture doc titled Setup in any letter case that the project's doc list gives, read with --global; a doc of a track, a feature or a part, another pillar or another title is not it, and with none setup is null", (t) => {
   const docList = [
     { id: "d-track", kind: "html", pillar: "architecture", title: "Setup", track_id: "t-1" },
@@ -1111,26 +1077,16 @@ test("a start whose behaviour list fails goes on with tree false, so questions g
   assert.ok(down.log.some((l) => l.includes("behaviour list is down")), down.log.join("\n"));
 });
 
-test("a start in a repository without .omni.toml goes on with no checks: the repository's scripts, which the track's Test rig names, are what the agents run", (t) => {
-  const dirs = scratch(t, [], [], { checks: null });
+test("a start in a repository without .omni.toml succeeds, with no checks in its body or in run.json, and asks omni for none: the repository's scripts, which the track's Test rig names, are what the agents run", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
 
   const body = start(dirs);
 
+  assert.equal(existsSync(join(dirs.repo, ".omni.toml")), false);
   assert.equal(body.ok, true, body.error);
-  assert.deepEqual(body.checks, { fast: "", stack_up: "", stack: "", stack_reset: "", stack_down: "", seed: "", lint: "" });
-});
-
-test("a start whose checks cannot be read stops before any work and leaves no lock, and is not tried again: a repeat would read the same configuration", (t) => {
-  const dirs = scratch(t, [story("US-1", { status: "review", holder: { run: "run-old", stage: "review" } })], [], { checks: null });
-  writeFileSync(join(dirs.root, "bin", "omni"), `#!/bin/sh\nif [ "$1" = checks ]; then echo "invalid TOML in .omni.toml at line 3" >&2; exit 1; fi\nexec "${process.execPath}" "${fakeOmni}" "$@"\n`);
-
-  const body = start(dirs);
-
-  assert.deepEqual([body.ok, body.retry], [false, false]);
-  assert.match(body.error, /^the checks could not be read: /);
-  assert.equal(existsSync(dirs.lock), false);
-  assert.deepEqual(dirs.writes(), []);
-  assert.equal(git(dirs.repo, "branch", "--list", "deliver/*"), "");
+  assert.equal(Object.hasOwn(body, "checks"), false);
+  assert.equal(Object.hasOwn(JSON.parse(readFileSync(runFile(dirs, body.run, "run.json"), "utf8")), "checks"), false);
+  assert.equal(dirs.state().calls.some((c) => c.argv[0] === "checks"), false);
 });
 
 test("start makes the delivery worktree <stories dir>/_deliver when it is missing, with deliver/<slug> checked out at its tip, and puts refs/omni/landed/<slug> there; the checkout is untouched", (t) => {
@@ -1383,14 +1339,14 @@ function startIn(dirs, cwd) {
   return JSON.parse(r.stdout).body;
 }
 
-test("start in a folder that is no git repository, with a backlog task Set up the project, takes the lock, creates the Run thread and the stories folder, and does nothing with git: branch, tip and dir null, six empty checks", (t) => {
+test("start in a folder that is no git repository, with a backlog task Set up the project, takes the lock, creates the Run thread and the stories folder, and does nothing with git: branch, tip and dir null, and no checks", (t) => {
   const dirs = noRepo(scratch(t, [setupStory("US-1"), story("US-2", { blocked_by: ["US-1"] })]));
 
   const body = start(dirs);
 
   assert.equal(body.ok, true, body.error);
   assert.deepEqual([body.root, body.setupTask, body.branch, body.tip, body.dir, body.base], [dirs.repo, "US-1", null, null, null, null]);
-  assert.deepEqual(body.checks, { fast: "", stack_up: "", stack: "", stack_reset: "", stack_down: "", seed: "", lint: "" });
+  assert.equal(Object.hasOwn(body, "checks"), false);
   assert.equal(readLock(dirs).run, body.run);
   assert.ok(dirs.state().threads.some((th) => th.id === body.thread && th.title === `Run ${body.run}`));
   assert.ok(existsSync(join(dirs.root, "app-stories")));
@@ -1452,7 +1408,7 @@ test("a setup run whose omni link matches a folder inside the checkout, not its 
 
 // A setup run in a folder without a repository, and what its setup task makes there.
 function setupRun(t, stories = [setupStory("US-1")], extra = {}) {
-  const dirs = noRepo(scratch(t, stories, [], { checks: null, ...extra }));
+  const dirs = noRepo(scratch(t, stories, [], extra));
   const body = start(dirs);
   assert.equal(body.ok, true, body.error);
   return { dirs, run: body.run };
@@ -1463,7 +1419,7 @@ function gitInit(dirs) {
   git(dirs.repo, "config", "user.name", "Test");
 }
 
-test("setup-check answers not_ready with the first reason that holds: no repository, no commit, uncommitted changes outside .omni/, no fast command; then ready with HEAD and the checks, which go into run.json, and .omni/ into .git/info/exclude", (t) => {
+test("setup-check answers not_ready with the first reason that holds: no repository, no commit, uncommitted changes outside .omni/; then ready with HEAD, in a repository without .omni.toml too, with no checks in its body or in run.json, and .omni/ into .git/info/exclude", (t) => {
   const { dirs, run } = setupRun(t);
   const reason = () => step(dirs, run, "setup-check", { key: "US-1" }).reason;
 
@@ -1477,35 +1433,14 @@ test("setup-check answers not_ready with the first reason that holds: no reposit
   git(dirs.repo, "add", ".");
   git(dirs.repo, "reset", "-q", ".omni");
   git(dirs.repo, "commit", "-q", "-m", "app");
-  const noFast = "omni checks gives no fast command: add fast to the [checks] table of .omni.toml";
-  assert.equal(reason(), noFast);
-  writeFileSync(join(dirs.repo, ".omni.toml"), "[checks]\nfast = \"\"\n");
-  git(dirs.repo, "add", ".omni.toml");
-  git(dirs.repo, "commit", "-q", "-m", "checks");
-  assert.equal(reason(), noFast);
-  writeFileSync(join(dirs.repo, ".omni.toml"), "[checks]\nfast = \"make check\"\n");
-  git(dirs.repo, "commit", "-q", "-am", "fast");
 
   const body = step(dirs, run, "setup-check", { key: "US-1" });
 
-  assert.deepEqual(pick(body), { ok: true, key: "US-1", outcome: "ready", head: sha(dirs, "HEAD"), checks: { fast: "make check", stack_up: "", stack: "", stack_reset: "", stack_down: "", seed: "", lint: "" } });
+  assert.equal(existsSync(join(dirs.repo, ".omni.toml")), false);
+  assert.deepEqual(pick(body), { ok: true, key: "US-1", outcome: "ready", head: sha(dirs, "HEAD") });
   assert.match(readFileSync(join(dirs.repo, ".git", "info", "exclude"), "utf8"), /^\.omni\/$/m);
-  assert.equal(JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8")).checks.fast, "make check");
-});
-
-test("setup-check keeps the checks checks-set gave the run on top of those omni checks gives", (t) => {
-  const { dirs, run } = setupRun(t);
-  gitInit(dirs);
-  writeFileSync(join(dirs.repo, ".gitignore"), ".omni/\n");
-  writeFileSync(join(dirs.repo, ".omni.toml"), "[checks]\nfast = \"make check\"\nstack = \"make stack\"\n");
-  git(dirs.repo, "add", ".gitignore", ".omni.toml", "README");
-  git(dirs.repo, "commit", "-q", "-m", "setup");
-  step(dirs, run, "checks-set", { checks: { stack: "make e2e" } });
-
-  const body = step(dirs, run, "setup-check", { key: "US-1" });
-
-  assert.equal(body.outcome, "ready", body.reason);
-  assert.deepEqual([body.checks.fast, body.checks.stack], ["make check", "make e2e"]);
+  assert.equal(Object.hasOwn(JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8")), "checks"), false);
+  assert.equal(dirs.state().calls.some((c) => c.argv[0] === "checks"), false);
 });
 
 test("setup-land records the paths git ls-files gives as the task's files, ticks every criterion, a human check as pending, resolves its open findings and moves it to done; a repeat writes nothing twice", (t) => {
@@ -1528,9 +1463,9 @@ test("setup-land records the paths git ls-files gives as the task's files, ticks
   assert.deepEqual([s.findings[0].resolved, s.status], [true, "done"]);
 });
 
-test("repo-open creates deliver/<slug> at HEAD and the delivery worktree, with that branch checked out and the landed ref on it, and gives the checks, base as the branch checked out and setup as the project-level Setup doc of pillar architecture, else null", (t) => {
+test("repo-open creates deliver/<slug> at HEAD and the delivery worktree, with that branch checked out and the landed ref on it, and gives base as the branch checked out and setup as the project-level Setup doc of pillar architecture, else null", (t) => {
   const docList = [{ id: "d0", kind: "html", pillar: "architecture", title: "Setup", track_id: "t1" }, { id: "d1", kind: "html", pillar: "spec", title: "Setup" }, { id: "d2", kind: "html", pillar: "architecture", title: "SETUP" }, { id: "d3", kind: "html", pillar: "architecture", title: "setup" }];
-  const { dirs, run } = setupRun(t, [setupStory("US-1"), story("US-2")], { docList, checks: { fast: "make check" } });
+  const { dirs, run } = setupRun(t, [setupStory("US-1"), story("US-2")], { docList });
   dirs.edit((s) => { s.stories[0].status = "done"; });
   gitInit(dirs);
   writeFileSync(join(dirs.repo, ".gitignore"), ".omni/\n");
@@ -1540,7 +1475,7 @@ test("repo-open creates deliver/<slug> at HEAD and the delivery worktree, with t
   const body = step(dirs, run, "repo-open", {});
 
   assert.deepEqual([body.ok, body.branch, body.tip, body.dir, body.base, body.setup], [true, "deliver/board", sha(dirs, "HEAD"), work(dirs), "main", "d2"]);
-  assert.equal(body.checks.fast, "make check");
+  assert.equal(Object.hasOwn(body, "checks"), false);
   assert.equal(sha(dirs, "refs/heads/deliver/board"), sha(dirs, "HEAD"));
   assert.deepEqual([where(work(dirs)), sha(dirs, landedRef)], [[sha(dirs, "HEAD"), "deliver/board", ""], sha(dirs, "HEAD")]);
   const info = JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8"));
@@ -2344,9 +2279,9 @@ test("what the run itself writes leaves a story's clarity check done: its links 
   assert.deepEqual(pendingAfter((state) => { state.docs["doc-spec"] = node("s1", "Badges are dark red."); }), ["US-1"]);
 });
 
-// ---- the run's thread, its checks and its timings -------------------------------------
+// ---- the run's thread and its timings -------------------------------------------------
 
-test("start opens the run's thread on the track, named Run <run> as omni-deliver.js names it, returns it, and keeps it in run.json with the run's start, tip, base, checks and the track's how", (t) => {
+test("start opens the run's thread on the track, named Run <run> as omni-deliver.js names it, returns it, and keeps it in run.json with the run's start, tip, base and the track's how", (t) => {
   const dirs = scratch(t);
 
   const body = start(dirs);
@@ -2354,22 +2289,7 @@ test("start opens the run's thread on the track, named Run <run> as omni-deliver
   assert.deepEqual(dirs.state().threads.map((th) => [th.id, th.title, th.track, th.posts]), [[body.thread, `Run ${body.run}`, "board", []]]);
   const info = JSON.parse(readFileSync(runFile(dirs, body.run, "run.json"), "utf8"));
   assert.ok(Date.now() - Date.parse(info.started) < 60000);
-  assert.deepEqual({ ...info, started: null }, { run: body.run, track: "board", root: dirs.repo, thread: body.thread, started: null, tip: body.tip, base: "main", checks: body.checks, how: body.how, landed: [] });
-});
-
-test("checks-set merges checks into the run's run.json and gives all six back, stack_reset among them; an unknown check, or a command that is not a string, is refused", (t) => {
-  const dirs = scratch(t, [], [], { checks: { fast: "make fast", stack_up: "make up", stack: "make stack" } });
-  const { run } = start(dirs);
-
-  const body = step(dirs, run, "checks-set", { checks: { seed: "make seed NAME=x", lint: "make lint", fast: "make quick", stack_reset: "make down" } });
-  const unknown = step(dirs, run, "checks-set", { checks: { stackup: "make up" } });
-  const odd = step(dirs, run, "checks-set", { checks: { seed: 3 } });
-
-  const checks = { fast: "make quick", stack_up: "make up", stack: "make stack", stack_reset: "make down", stack_down: "", seed: "make seed NAME=x", lint: "make lint" };
-  assert.deepEqual(body.checks, checks);
-  assert.deepEqual(JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8")).checks, checks);
-  assert.deepEqual([unknown.ok, unknown.error], [false, "no check stackup; the checks are fast, stack_up, stack, stack_reset, stack_down, seed, lint"]);
-  assert.deepEqual([odd.ok, odd.error], [false, "a check is a command, as a string: seed"]);
+  assert.deepEqual({ ...info, started: null }, { run: body.run, track: "board", root: dirs.repo, thread: body.thread, started: null, tip: body.tip, base: "main", how: body.how, landed: [] });
 });
 
 test("every step that runs records its step, op, key, stage, start and end in the run's timings.jsonl; a repeat answered from the record does not", (t) => {
@@ -2387,397 +2307,6 @@ test("every step that runs records its step, op, key, stage, start and end in th
     assert.ok(Date.parse(l.started) >= before - 1000 && Date.parse(l.ended) >= Date.parse(l.started));
     assert.equal(l.ms, Date.parse(l.ended) - Date.parse(l.started));
   }
-});
-
-// ---- jobs -------------------------------------------------------------------------------
-
-test("job-start runs the command in a process group of its own, its output going to the job's log; job-wait answers done: false at maxSeconds while it runs, then the result once it ends, never its output, which the log holds", (t) => {
-  const dirs = scratch(t);
-  const { run, dir: folder } = start(dirs);
-  // The job runs past its 2 s until the test lets it end, once the first wait
-  // has answered (or for 10 s more), so that wait answers while it runs.
-  const go = join(dirs.root, "go");
-
-  const started = step(dirs, run, "job-start", { name: "fast", key: "US-1", cmd: `echo "leader $$ group $(ps -o pgid= -p $$)"; sleep 2; [ -e "${go}" ] || sleep 10; echo done`, cwd: folder });
-  const begun = Date.now();
-  const waiting = step(dirs, run, "job-wait", { id: started.id, maxSeconds: 0.5 });
-  const waited = Date.now() - begun;
-  writeFileSync(go, "");
-  const ended = step(dirs, run, "job-wait", { id: started.id, maxSeconds: 30 });
-  const failing = step(dirs, run, "job-start", { name: "stack", key: "US-1", cmd: "echo the stack is down; exit 3", cwd: folder });
-  const failed = step(dirs, run, "job-wait", { id: failing.id, maxSeconds: 30 });
-
-  assert.deepEqual(pick(started), { ok: true, id: "US-1-fast-1", log: runFile(dirs, run, join("jobs", "US-1-fast-1.log")) });
-  assert.deepEqual(pick(waiting), { ok: true, id: "US-1-fast-1", done: false });
-  assert.ok(waited >= 500, `${waited} ms`);
-  assert.deepEqual(Object.keys(ended.result).sort(), ["code", "durationMs", "ended", "ok", "signal", "started", "timedOut"]);
-  assert.deepEqual([ended.done, ended.result.ok, ended.result.code, ended.result.signal, ended.result.timedOut, ended.tail], [true, true, 0, null, false, undefined]);
-  assert.ok(ended.result.durationMs >= 2000);
-  const [, leader, group] = readFileSync(started.log, "utf8").match(/^leader (\d+) group\s+(\d+)\ndone\n$/);
-  assert.equal(leader, group, "the command leads a group of its own");
-  assert.deepEqual([failed.done, failed.result.ok, failed.result.code, failed.tail], [true, false, 3, undefined]);
-  assert.equal(readFileSync(failing.log, "utf8"), "the stack is down\n");
-});
-
-test("job-start with waitSeconds waits for its job as job-wait does: done with the result for a job that ends within the wait, done false at the end of the wait for one that still runs", (t) => {
-  const dirs = scratch(t);
-  const { run, dir: folder } = start(dirs);
-
-  const short = step(dirs, run, "job-start", { name: "fast", cmd: "echo quick; exit 3", cwd: folder, waitSeconds: 30 });
-  const begun = Date.now();
-  const long = step(dirs, run, "job-start", { name: "stack", cmd: "sleep 30", cwd: folder, waitSeconds: 0.5 });
-  const waited = Date.now() - begun;
-  const stopped = step(dirs, run, "job-kill", { id: long.id });
-
-  assert.deepEqual(Object.keys(short).sort(), ["done", "id", "log", "ok", "received", "result"]);
-  assert.deepEqual([short.id, short.done, short.result.ok, short.result.code, short.result.timedOut], ["fast-1", true, false, 3, false]);
-  assert.deepEqual(pick(long), { ok: true, id: "stack-1", log: runFile(dirs, run, join("jobs", "stack-1.log")), done: false });
-  assert.ok(waited >= 500 && waited < 10000, `${waited} ms`);
-  assert.equal(stopped.killed, true);
-});
-
-test("a job's command runs with OMNI_RUN set to its run, and OMNI_STORY to its story's key, unset for a job without one, so that a project's check can tell runs and stories apart", (t) => {
-  const dirs = scratch(t);
-  const { run, dir: folder } = start(dirs);
-  // A story the courier's own shell names is not the job's.
-  const shell = { OMNI_STORY: "US-9", OMNI_RUN: "run-elsewhere" };
-
-  const keyed = step(dirs, run, "job-start", { name: "seed", key: "US-1", cmd: 'echo "story=$OMNI_STORY run=$OMNI_RUN"', cwd: folder }, shell);
-  const bare = step(dirs, run, "job-start", { name: "fast", cmd: 'echo "story=${OMNI_STORY-unset} run=$OMNI_RUN"', cwd: folder }, shell);
-
-  for (const { id } of [keyed, bare]) step(dirs, run, "job-wait", { id, maxSeconds: 30 });
-  assert.deepEqual([keyed, bare].map(({ log }) => readFileSync(log, "utf8")), [`story=US-1 run=${run}\n`, `story=unset run=${run}\n`]);
-});
-
-test("a job past its limit gets SIGTERM to its whole group, and its result says it timed out; its log ends naming the job, not its command", async (t) => {
-  const dirs = scratch(t);
-  const { run, dir: folder } = start(dirs);
-  const pidFile = join(dirs.root, "child.pid");
-
-  const { id, log } = step(dirs, run, "job-start", { name: "stack", cmd: `sleep 30 & echo $! > ${pidFile}; wait`, cwd: folder, limitMinutes: 1 / 60 });
-  const body = step(dirs, run, "job-wait", { id, maxSeconds: 30 });
-
-  assert.deepEqual([body.done, body.result.ok, body.result.timedOut, body.result.signal], [true, false, true, "SIGTERM"]);
-  assert.ok(body.result.durationMs >= 1000 && body.result.durationMs < 8000, `${body.result.durationMs} ms`);
-  assert.ok(await eventually(() => gone(Number(readFileSync(pidFile, "utf8")))), "the command's own child was stopped with it");
-  const text = readFileSync(log, "utf8");
-  assert.ok(text.endsWith(`\nTimed out: the job ${id} ran past its limit of 1s and was stopped.\n`), text);
-  assert.doesNotMatch(text, /sleep 30/);
-});
-
-test("the SIGKILL stays armed after the group's leader exits: a member that ignores SIGTERM is killed when the grace is over", async (t) => {
-  const dirs = scratch(t);
-  const { run, dir: folder } = start(dirs);
-  const pidFile = join(dirs.root, "stubborn.pid");
-  // The leader waits and dies of SIGTERM; its child ignores SIGTERM and keeps no hold on the log.
-  const cmd = `sh -c 'trap "" TERM; echo $$ > ${pidFile}; exec sleep 30' > /dev/null 2>&1 & wait`;
-
-  const { id } = step(dirs, run, "job-start", { name: "stack", cmd, cwd: folder, limitMinutes: 1 / 60 }, { OMNI_DELIVER_KILL_GRACE_MS: "1000" });
-  const body = step(dirs, run, "job-wait", { id, maxSeconds: 30 });
-
-  assert.deepEqual([body.done, body.result.timedOut], [true, true]);
-  assert.ok(body.result.durationMs >= 2000, `${body.result.durationMs} ms: the result waited for the SIGKILL`);
-  assert.ok(await eventually(() => gone(Number(readFileSync(pidFile, "utf8")))), "the member that ignored SIGTERM got SIGKILL");
-});
-
-test("a job's limit is rounded to whole milliseconds and kept to 2^31 - 1 ms; none, 0 or less, or not a number means 45 minutes", (t) => {
-  const dirs = scratch(t);
-  const { run, dir: folder } = start(dirs);
-  const job = (limitMinutes, cmd = "true") => step(dirs, run, "job-start", { name: "check", cmd, cwd: folder, ...(limitMinutes === undefined ? {} : { limitMinutes }) }).id;
-
-  const huge = job(1e9, "sleep 1");
-  const fraction = job(0.02057, "sleep 5");
-  const odd = [undefined, 0, -5, "soon", null].map((m) => job(m));
-  const results = new Map([huge, fraction, ...odd].map((id) => [id, step(dirs, run, "job-wait", { id, maxSeconds: 30 }).result]));
-
-  assert.deepEqual([huge, fraction, ...odd].map((id) => jobOf(dirs, run, id).limitMs), [2 ** 31 - 1, 1234, ...odd.map(() => 45 * 60000)]);
-  assert.deepEqual([results.get(huge).ok, results.get(huge).timedOut], [true, false]);
-  assert.deepEqual([results.get(fraction).ok, results.get(fraction).timedOut], [false, true]);
-  assert.ok(results.get(fraction).durationMs >= 1234 && results.get(fraction).durationMs < 4000, `${results.get(fraction).durationMs} ms`);
-  for (const id of odd) assert.deepEqual([results.get(id).ok, results.get(id).timedOut], [true, false], id);
-});
-
-test("a job's output reaches its log byte for byte, so a character split across two writes survives; a finding that names a job that failed quotes the log's last 2 KB from its first whole character", (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const { run, dir: folder } = start(dirs);
-  // é (C3 A9) split across two writes, then a thousand three-byte 日 (E6 97 A5).
-  const cmd = "printf '\\303'; sleep 0.3; printf '\\251 caf\\303\\251\\n'; i=0; while [ $i -lt 1000 ]; do printf '\\346\\227\\245'; i=$((i+1)); done; exit 1";
-
-  const { id, log } = step(dirs, run, "job-start", { name: "fast", cmd, cwd: folder });
-  const body = step(dirs, run, "job-wait", { id, maxSeconds: 30 });
-  step(dirs, run, "finding", { key: "US-1", stage: "testing", findings: [{ text: "The fast check failed.", files: [], job: id }] });
-
-  assert.equal(readFileSync(log, "utf8"), `é café\n${"日".repeat(1000)}`);
-  assert.equal(body.tail, undefined);
-  // 3009 bytes: the last 2048 begin inside a 日, whose two remaining bytes are dropped.
-  assert.equal(dirs.story("US-1").findings[0].text, `[attempt 1] The fast check failed.\n\nThe end of its output:\n\`\`\`\n${"日".repeat(682)}\n\`\`\``);
-});
-
-test("a finding or a thread that names a job of the run gets the end of the job's log after its text, which the helper reads, so that no courier carries the output; one that names no job of the run is refused and writes nothing", (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const { run, dir: folder } = start(dirs);
-  const { id } = step(dirs, run, "job-start", { name: "stack", cmd: "echo booting; echo FAILED: db is down; exit 1", cwd: folder });
-  step(dirs, run, "job-wait", { id, maxSeconds: 30 });
-  const block = "The end of its output:\n```\nbooting\nFAILED: db is down\n```";
-
-  const finding = step(dirs, run, "finding", { key: "US-1", stage: "testing", findings: [{ text: "The stack check failed.", files: [], job: id }, { text: "Another", files: [] }] });
-  const opened = step(dirs, run, "thread-open", { title: "Run: testing stopped", body: "Testing stopped.\n", job: id });
-  const unknown = [
-    step(dirs, run, "finding", { key: "US-1", stage: "testing", findings: [{ text: "x", files: [], job: "US-1-nope-1" }] }),
-    step(dirs, run, "thread-open", { title: "Run: x", body: "x\n", job: "../escape" }),
-  ];
-
-  assert.equal(finding.ok, true);
-  assert.deepEqual(dirs.story("US-1").findings.map((f) => f.text), [`[attempt 1] The stack check failed.\n\n${block}`, "[attempt 1] Another"]);
-  assert.equal(opened.ok, true);
-  assert.deepEqual(questions(dirs).find((th) => th.id === opened.thread).posts.map((p) => p.body), [`Testing stopped.\n\n${block}\n`]);
-  assert.deepEqual(unknown.map((b) => [b.ok, b.retry, b.error]), [[false, false, `no job US-1-nope-1 in run ${run}`], [false, false, `no job ../escape in run ${run}`]]);
-  assert.equal(dirs.story("US-1").findings.length, 2);
-  assert.equal(questions(dirs).length, 1);
-});
-
-test("job-kill stops a running job's group, and gives its result, its log saying so; a second kill finds it ended", async (t) => {
-  const dirs = scratch(t);
-  const { run, dir: folder } = start(dirs);
-  const { id, log } = step(dirs, run, "job-start", { name: "stack", cmd: "sleep 30", cwd: folder });
-  const { pgid } = jobOf(dirs, run, id);
-
-  const body = step(dirs, run, "job-kill", { id });
-  const again = step(dirs, run, "job-kill", { id });
-
-  assert.deepEqual([body.killed, body.done, body.result.ok, body.result.timedOut, body.result.signal], [true, true, false, false, "SIGTERM"]);
-  assert.equal(body.tail, undefined);
-  assert.ok(readFileSync(log, "utf8").endsWith(`\nStopped: the job ${id} was stopped before it ended.\n`));
-  assert.ok(await eventually(() => gone(-pgid)));
-  assert.deepEqual([again.killed, again.done, again.result], [false, true, body.result]);
-});
-
-test("start stops the jobs of earlier runs that still run, found by the pids in their job files, and logs each", async (t) => {
-  const dirs = scratch(t);
-  const first = start(dirs);
-  const { id } = step(dirs, first.run, "job-start", { name: "stack", cmd: "sleep 30", cwd: first.dir });
-  const { pgid } = jobOf(dirs, first.run, id);
-  // The first run's session ended without a finish.
-  writeLock(dirs, { ...readLock(dirs), pid: deadPid() });
-
-  const next = start(dirs, { op: "start-2" });
-
-  assert.equal(next.ok, true);
-  assert.ok(next.log.includes(`Stopped the job ${id} of run ${first.run}, which had ended`), next.log.join("\n"));
-  assert.ok(await eventually(() => gone(-pgid)));
-  const result = JSON.parse(readFileSync(runFile(dirs, first.run, join("jobs", `${id}.json`)), "utf8"));
-  assert.deepEqual([result.ok, result.signal], [false, "SIGTERM"]);
-});
-
-test("job-wait answers a job whose supervisor is gone without its result as lost, and stops its command, which the group's leader still runs", async (t) => {
-  const dirs = scratch(t);
-  const { run, dir: folder } = start(dirs);
-  const { id } = step(dirs, run, "job-start", { name: "stack", cmd: "sleep 30", cwd: folder });
-  const job = jobOf(dirs, run, id);
-  process.kill(job.supervisor, "SIGKILL");
-  await eventually(() => gone(job.supervisor));
-
-  const body = step(dirs, run, "job-wait", { id, maxSeconds: 5 });
-
-  assert.deepEqual([body.done, body.result.ok, body.result.error], [true, false, `the supervisor of the job ${id} ended without its result`]);
-  assert.ok(await eventually(() => gone(-job.pgid)), "its command was stopped");
-});
-
-// A job whose supervisor was killed, its command still running.
-async function orphan(dirs, run, cwd, cmd = "sleep 30") {
-  const { id } = step(dirs, run, "job-start", { name: "stack", cmd, cwd });
-  const job = jobOf(dirs, run, id);
-  process.kill(job.supervisor, "SIGKILL");
-  await eventually(() => gone(job.supervisor));
-  return { id, job };
-}
-
-test("job-kill stops a job whose supervisor died: its group, whose leader still runs the job's command, gets SIGTERM, and the job is lost", async (t) => {
-  const dirs = scratch(t);
-  const { run, dir: folder } = start(dirs);
-  const { id, job } = await orphan(dirs, run, folder);
-
-  const body = step(dirs, run, "job-kill", { id });
-
-  assert.deepEqual([body.killed, body.done, body.result.ok, body.result.error], [true, true, false, `the supervisor of the job ${id} ended without its result`]);
-  assert.ok(await eventually(() => gone(-job.pgid)), "its command was stopped");
-});
-
-test("start stops the job of an ended run whose supervisor died, and records it lost", async (t) => {
-  const dirs = scratch(t);
-  const first = start(dirs);
-  // A command a shell runs with exec leads the group itself: the leader is sleep, not sh.
-  const { id, job } = await orphan(dirs, first.run, first.dir, "exec sleep 30");
-  writeLock(dirs, { ...readLock(dirs), pid: deadPid() });
-
-  const next = start(dirs, { op: "start-2" });
-
-  assert.ok(next.log.includes(`Stopped the job ${id} of run ${first.run}, which had ended`), next.log.join("\n"));
-  assert.ok(await eventually(() => gone(-job.pgid)), "its command was stopped");
-  assert.equal(JSON.parse(readFileSync(runFile(dirs, first.run, join("jobs", `${id}.json`)), "utf8")).error, `the supervisor of the job ${id} ended without its result`);
-});
-
-test("pids of a job that other processes took are never signalled: a supervisor's pid that runs something else, and a group whose leader runs another command; the job is lost all the same", async (t) => {
-  const dirs = scratch(t);
-  const { run, dir: folder } = start(dirs);
-  const { id, job } = await orphan(dirs, run, folder);
-  process.kill(-job.pgid, "SIGKILL");
-  await eventually(() => gone(-job.pgid));
-  // The job started a minute ago, and processes started since have its pids:
-  // one of them leads a group of its own.
-  const other = spawn("sleep", ["61"], { stdio: "ignore" });
-  const leader = spawn("sleep", ["62"], { stdio: "ignore", detached: true });
-  t.after(() => { other.kill("SIGKILL"); try { process.kill(-leader.pid, "SIGKILL"); } catch {} });
-  writeFileSync(runFile(dirs, run, join("jobs", `${id}.job.json`)), JSON.stringify({ ...job, started: ago(60000), supervisor: other.pid, pgid: leader.pid }));
-
-  const body = step(dirs, run, "job-kill", { id }, { OMNI_DELIVER_KILL_GRACE_MS: "500" });
-  await pause(500);
-
-  assert.deepEqual([body.killed, body.done, body.result.error], [false, true, `the supervisor of the job ${id} ended without its result`]);
-  assert.deepEqual([other.signalCode, other.exitCode, leader.signalCode, leader.exitCode], [null, null, null, null]);
-});
-
-test("a wait is kept to 0 to 480 seconds, so that it fits a courier's Bash call, and is 480 when the payload gives no number", () => {
-  assert.deepEqual([-5, 0.5, 480, 1e9, undefined, "20"].map(waitSeconds), [0, 0.5, 480, 480, 480, 480]);
-});
-
-test("a job-start cut off after it made the job is carried on by its repeat: the same job, run once", async (t) => {
-  const dirs = scratch(t);
-  const { run, dir: folder } = start(dirs);
-  // The job's supervisor waits for the job file's lock, which holds the step until it is cut off.
-  const dir = runFile(dirs, run, "jobs");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "US-1-fast-1.job.json.lock"), `${liveProcess(t)} 1`);
-  const obj = { opId: "job-cut", name: "fast", key: "US-1", cmd: "echo ran", cwd: folder };
-
-  await cutOff(t, dirs, run, "job-start", obj, () => existsSync(join(dir, "US-1-fast-1.job.json")));
-  rmSync(join(dir, "US-1-fast-1.job.json.lock"));
-  const again = step(dirs, run, "job-start", obj);
-  const waited = step(dirs, run, "job-wait", { id: again.id, maxSeconds: 30 });
-
-  assert.deepEqual([again.ok, again.id], [true, "US-1-fast-1"]);
-  assert.deepEqual(readdirSync(dir).filter((n) => n.endsWith(".job.json")), ["US-1-fast-1.job.json"]);
-  assert.deepEqual([waited.done, waited.result.ok, readFileSync(again.log, "utf8")], [true, true, "ran\n"]);
-});
-
-// Loaded into a step with --import, it makes the file TRIED when the step
-// tries to create the lock file TRY_LOCK, as withLock does to take a lock.
-const TRY_HOOK = `import fs from "node:fs";
-const write = fs.writeFileSync;
-fs.writeFileSync = (file, ...rest) => {
-  if (String(file) === process.env.TRY_LOCK) write(process.env.TRIED, "");
-  return write(file, ...rest);
-};
-`;
-
-test("a job-start records its job's id before it writes the job file: cut off between the two, it leaves no job file, and its repeat makes the job once", async (t) => {
-  const dirs = scratch(t);
-  const { run, dir: folder } = start(dirs);
-  const obj = { opId: "job-cut", name: "fast", key: "US-1", cmd: "echo ran", cwd: folder };
-  // An earlier try left its pending marker, and the record's lock, held by a
-  // live process, holds this try where it records the job's id.
-  const applied = runFile(dirs, run, "applied.json");
-  writeFileSync(applied, JSON.stringify({ ...appliedOf(dirs, run), "job-start": { "job-cut": { pending: true, received: fnv1a(JSON.stringify(obj)) } } }));
-  writeFileSync(`${applied}.lock`, `${liveProcess(t)} 1`);
-  const dir = runFile(dirs, run, "jobs");
-  const tryHook = join(dirs.root, "try.mjs");
-  writeFileSync(tryHook, TRY_HOOK);
-  const tried = join(dirs.root, "tried");
-
-  // Cut off once it tries to take the record's lock, to record the id: with
-  // the marker there, that is its first try at that lock.
-  await cutOff(t, dirs, run, "job-start", obj, () => existsSync(tried), { NODE_OPTIONS: `--import=${pathToFileURL(tryHook).href}`, TRY_LOCK: `${applied}.lock`, TRIED: tried });
-  const cut = readdirSync(dir).filter((n) => n.endsWith(".job.json"));
-  rmSync(`${applied}.lock`);
-  const again = step(dirs, run, "job-start", obj);
-  const waited = step(dirs, run, "job-wait", { id: again.id, maxSeconds: 30 });
-
-  assert.deepEqual(cut, []);
-  assert.deepEqual(readdirSync(dir).filter((n) => n.endsWith(".job.json")), [`${again.id}.job.json`]);
-  assert.deepEqual([waited.done, waited.result.ok, readFileSync(again.log, "utf8")], [true, true, "ran\n"]);
-});
-
-test("job-kill finds the job of a job-start whose answer never came back by that start's opId: a job its supervisor has not started yet is lost, and the supervisor never starts it; a start that made no job has nothing to stop", async (t) => {
-  const dirs = scratch(t);
-  const { run, dir: folder } = start(dirs);
-  // The job's supervisor waits for the job file's lock, which holds the step until it is cut off.
-  const dir = runFile(dirs, run, "jobs");
-  mkdirSync(dir, { recursive: true });
-  const lock = join(dir, "US-1-fast-1.job.json.lock");
-  writeFileSync(lock, `${liveProcess(t)} 1`);
-  const ran = join(dirs.root, "ran");
-  const obj = { opId: "job-cut", name: "fast", key: "US-1", cmd: `touch ${ran}`, cwd: folder };
-
-  // Cut off once the supervisor it spawned runs, as ps shows it.
-  await cutOff(t, dirs, run, "job-start", obj, () => supervisorOf(join(dir, "US-1-fast-1.job.json")));
-  // job-kill takes that lock too: the supervisor, stopped where it waits, takes it only after job-kill.
-  const supervisor = supervisorOf(join(dir, "US-1-fast-1.job.json"));
-  process.kill(supervisor, "SIGSTOP");
-  t.after(() => { try { process.kill(supervisor, "SIGKILL"); } catch {} });
-  rmSync(lock);
-  const body = step(dirs, run, "job-kill", { start: "job-cut" });
-  process.kill(supervisor, "SIGCONT");
-  assert.ok(await eventually(() => gone(supervisor)), "the supervisor left");
-  const none = step(dirs, run, "job-kill", { start: "job-never" });
-
-  assert.deepEqual([body.ok, body.id, body.killed, body.done, body.result?.ok, body.result?.error], [true, "US-1-fast-1", false, true, false, "the supervisor of the job US-1-fast-1 ended without its result"]);
-  assert.equal(existsSync(ran), false, "the job never started");
-  assert.deepEqual(pick(none), { ok: true, id: null, killed: false, done: false });
-});
-
-// Loaded into a supervisor with --import, it holds the supervisor inside the
-// job file's lock, past its look for a result, where it opens the job's log,
-// while a job-kill it starts there runs: until that job-kill has answered, or
-// has tried to take the lock, which this file, loaded into it too, marks.
-const RACE_HOOK = `import fs from "node:fs";
-import { spawn } from "node:child_process";
-const race = JSON.parse(process.env.RACE);
-const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-if (process.argv.includes("__supervise")) {
-  const open = fs.openSync;
-  fs.openSync = (...a) => {
-    if (a[0] === race.log && a[1] === "a" && !fs.existsSync(race.out)) {
-      const out = open(race.out, "w");
-      spawn(process.execPath, ["--import", race.hook, ...race.kill], { cwd: race.cwd, stdio: ["ignore", out, "ignore"] });
-      for (const until = Date.now() + 20000; Date.now() < until && !fs.existsSync(race.tried) && !fs.readFileSync(race.out, "utf8").endsWith("\\n"); ) nap(20);
-    }
-    return open(...a);
-  };
-} else {
-  const write = fs.writeFileSync;
-  fs.writeFileSync = (file, ...rest) => {
-    if (String(file).endsWith(".job.json.lock")) write(race.tried, "");
-    return write(file, ...rest);
-  };
-}
-`;
-
-test("job-kill never loses a job its supervisor is starting: the supervisor looked for a result under the job file's lock, and job-kill, which waits for that lock, finds the job started and stops it, and the result it gives stays", async (t) => {
-  const dirs = scratch(t);
-  const { run, dir: folder } = start(dirs);
-  const dir = runFile(dirs, run, "jobs");
-  mkdirSync(dir, { recursive: true });
-  // A job-start whose answer never came back made the job, and spawned its supervisor.
-  const jobFile = join(dir, "US-1-fast-1.job.json");
-  writeFileSync(jobFile, JSON.stringify({ id: "US-1-fast-1", run, name: "fast", key: "US-1", cmd: "sleep 5", cwd: folder, limitMs: 60000 }));
-  writeFileSync(join(dir, "US-1-fast-1.log"), "");
-  writeFileSync(runFile(dirs, run, "applied.json"), JSON.stringify({ ...appliedOf(dirs, run), "job-start": { "js-1": { pending: true, received: "x", id: "US-1-fast-1" } } }));
-  const hook = join(dirs.root, "race.mjs");
-  writeFileSync(hook, RACE_HOOK);
-  const race = { log: join(dir, "US-1-fast-1.log"), out: join(dirs.root, "kill.out"), tried: join(dirs.root, "kill.tried"), hook: pathToFileURL(hook).href, kill: [helper, ...stepArgv(dirs, run, "job-kill", { opId: "kill-1", start: "js-1" })], cwd: dirs.repo };
-  const supervisor = spawn(process.execPath, ["--import", race.hook, helper, "__supervise", jobFile], { cwd: dirs.repo, env: { ...dirs.env, RACE: JSON.stringify(race) }, detached: true, stdio: "ignore" });
-  let exited = false;
-  supervisor.on("exit", () => { exited = true; });
-  t.after(() => { try { process.kill(supervisor.pid, "SIGKILL"); } catch {} });
-
-  assert.ok(await eventually(() => existsSync(race.out) && readFileSync(race.out, "utf8").endsWith("\n"), 30000), "job-kill answered");
-  assert.ok(await eventually(() => exited, 15000), "the supervisor ended");
-  const { body } = JSON.parse(readFileSync(race.out, "utf8"));
-  const result = JSON.parse(readFileSync(join(dir, "US-1-fast-1.json"), "utf8"));
-
-  assert.deepEqual([body.ok, body.id, body.killed, body.done, body.result.ok, body.result.signal], [true, "US-1-fast-1", true, true, false, "SIGTERM"]);
-  assert.ok(readFileSync(race.log, "utf8").endsWith("\nStopped: the job US-1-fast-1 was stopped before it ended.\n"));
-  assert.deepEqual(result, body.result);
 });
 
 // ---- the delivery folder ----------------------------------------------------------------
@@ -3731,7 +3260,7 @@ test("a tests-land cut off after it moved the landed ref is carried on by its re
 
 // ---- finish -----------------------------------------------------------------------------
 
-test("finish stops the run's jobs that still run, posts the report on the run's thread from a body file, with the blocked stories and their threads from the board, keeps it as report.md, and gives the lock up", async (t) => {
+test("finish posts the report on the run's thread from a body file, with the blocked stories and their threads from the board, keeps it as report.md, and gives the lock up", (t) => {
   const dirs = scratch(t, [
     story("US-1", { status: "reviewed", criteria: [{ text: "The badge is red", human_check: false }, { text: "It looks right", human_check: true }] }),
     story("US-2", { blocked: true, links: [{ doc_id: "doc-spec", node_id: "n1", label: "spec" }, questionLink("th-1")] }),
@@ -3742,13 +3271,9 @@ test("finish stops the run's jobs that still run, posts the report on the run's 
   const { dir, head: built } = taskWork(dirs, run, "US-1");
   const feat = built.slice(0, 7);
   step(dirs, run, "claim", { key: "US-1", stage: "testing" });
-  const fast = step(dirs, run, "job-start", { name: "fast", key: "US-1", cmd: "true", cwd: dir });
-  step(dirs, run, "job-wait", { id: fast.id, maxSeconds: 30 });
   const head = commit(dir, "badge.test");
   const tests = head.slice(0, 7);
   step(dirs, run, "task-land", { key: "US-1", head });
-  const stack = step(dirs, run, "job-start", { name: "stack", key: "US-1", cmd: "sleep 30", cwd: dir });
-  const { pgid } = jobOf(dirs, run, stack.id);
   const report = {
     outcomes: [{ key: "US-1", outcome: "done" }, { key: "US-2", outcome: "blocked", detail: "a question for the human" }],
     council: { settled: 2, majority: 1, asked: 1 },
@@ -3758,8 +3283,7 @@ test("finish stops the run's jobs that still run, posts the report on the run's 
 
   const body = step(dirs, run, "finish", { report });
 
-  assert.deepEqual(pick(body), { ok: true, thread: runThread, posted: true, report: runFile(dirs, run, "report.md"), stopped: [stack.id], pr: null, pushed: false, why: "the checkout has no remote" });
-  assert.ok(await eventually(() => gone(-pgid)), "the running job was stopped");
+  assert.deepEqual(pick(body), { ok: true, thread: runThread, posted: true, report: runFile(dirs, run, "report.md"), pr: null, pushed: false, why: "the checkout has no remote" });
   assert.equal(existsSync(dirs.lock), false);
   const posts = dirs.state().threads.find((th) => th.id === runThread).posts;
   const text = readFileSync(body.report, "utf8");
@@ -3804,7 +3328,7 @@ Answer on the track's Behaviour screen; the next build takes these tasks up.
 
 `);
   const time = String.raw`(?:<1s|\d+s)`;
-  assert.match(timings, new RegExp(String.raw`^The run took ${time}\.\n\n\| Story \| Total \| implementing \| review \| testing \| fast \| stack \|\n\|---\|---\|---\|---\|---\|---\|---\|\n\| US-1 \| ${time} \| - \| - \| ${time} \| ${time} \| ${time} \|\n\nA time with \(n\) after it adds up n of them: claims of the stage, or runs of the job\.\n$`));
+  assert.match(timings, new RegExp(String.raw`^The run took ${time}\.\n\n\| Story \| Total \| implementing \| review \| testing \|\n\|---\|---\|---\|---\|---\|\n\| US-1 \| ${time} \| - \| - \| ${time} \|\n\nA time with \(n\) after it adds up n claims of the stage\.\n$`));
 });
 
 const noReport = { outcomes: [], council: { settled: 0, asked: 0 } };
@@ -3878,23 +3402,6 @@ test("the report lists each task once: waiting on an open question with its node
   assert.deepEqual(text.split("\n").filter((l) => l.startsWith("## ")), ["## Built", "## Waiting on a question", "## Failed", "## Waiting for another task", "## Not started", "## Not compared with its board", "## Pending human checks", "## Council", "## Journeys", "## Timings"]);
 });
 
-test("the report lists a parked task's finding without the end of the failed check's output, which the finding on the board keeps: what a check printed reaches neither the pull request's text nor the Run thread", (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const { run, dir, thread: runThread } = start(dirs);
-  const printed = "DATABASE_URL=postgres://app:s3cret@db.example.com/app";
-  const { id } = step(dirs, run, "job-start", { name: "stack", cmd: `echo ${printed}; exit 1`, cwd: dir });
-  step(dirs, run, "job-wait", { id, maxSeconds: 30 });
-  step(dirs, run, "finding", { key: "US-1", stage: "testing", findings: [{ text: "The stack check failed.", files: [], job: id }] });
-
-  const body = step(dirs, run, "finish", { report: { ...noReport, tries: 1 } });
-
-  const text = readFileSync(body.report, "utf8");
-  assert.equal(sectionOf(text, "Failed"), "- US-1 Story US-1: parked after 1 tries\n  - The stack check failed.");
-  assert.ok(!text.includes("s3cret"), text);
-  assert.ok(!dirs.state().threads.find((th) => th.id === runThread).posts[0].body.includes("s3cret"));
-  assert.equal(dirs.story("US-1").findings[0].text, `[attempt 1] The stack check failed.\n\nThe end of its output:\n\`\`\`\n${printed}\n\`\`\``);
-});
-
 test("the report lists a setup task that landed under Built, with the commits up to its head, and closes Waiting on a question with no line about answers when no task waits", (t) => {
   const { dirs, run } = setupRun(t, [setupStory("US-1", { status: "implementing" })]);
   gitInit(dirs);
@@ -3923,7 +3430,7 @@ test("a finish whose post failed keeps the report as report.md, gives the lock u
 
   assert.deepEqual([failed.ok, failed.posted, failed.retry, failed.report, lockAfter], [false, false, true, runFile(dirs, run, "report.md"), false]);
   assert.match(failed.error, /^the report could not be posted: /);
-  assert.deepEqual(pick(again), { ok: true, thread: runThread, posted: true, report: failed.report, stopped: [], pr: null, pushed: false, why: "the checkout has no remote" });
+  assert.deepEqual(pick(again), { ok: true, thread: runThread, posted: true, report: failed.report, pr: null, pushed: false, why: "the checkout has no remote" });
   assert.deepEqual(dirs.state().threads.find((th) => th.id === runThread).posts.map((p) => [p.summary, p.body]), [[`Report of ${run}`, readFileSync(failed.report, "utf8")]]);
   assert.equal(existsSync(dirs.lock), false);
 });
@@ -3942,12 +3449,10 @@ test("a finish cut off right after its post finds the report on the Run thread, 
   assert.equal(existsSync(dirs.lock), false);
 });
 
-test("the report's timings sort the job columns by name, show a time under a second as <1s, say what a count means, and open no stage for a claim the board refused", (t) => {
+test("the report's timings have a column per stage and none for anything else, say what a count means, and open no stage for a claim the board refused", (t) => {
   const dirs = scratch(t, [story("US-1", { status: "reviewed" }), story("US-2")]);
-  const { run, dir } = start(dirs);
+  const { run } = start(dirs);
   step(dirs, run, "claim", { key: "US-1", stage: "testing" });
-  // Their ids sort the other way: US-1-zeta-1 before US-2-alpha-1.
-  for (const [key, name] of [["US-1", "zeta"], ["US-2", "alpha"]]) step(dirs, run, "job-wait", { id: step(dirs, run, "job-start", { name, key, cmd: "true", cwd: dir }).id, maxSeconds: 30 });
   const refused = step(dirs, run, "claim", { key: "US-1", stage: "review" });
 
   const body = step(dirs, run, "finish", { report: noReport });
@@ -3955,7 +3460,7 @@ test("the report's timings sort the job columns by name, show a time under a sec
   assert.equal(refused.ok, false);
   const timings = readFileSync(body.report, "utf8").split("## Timings\n")[1];
   const time = String.raw`(?:<1s|\d+s)`;
-  assert.match(timings, new RegExp(String.raw`^The run took ${time}\.\n\n\| Story \| Total \| implementing \| review \| testing \| alpha \| zeta \|\n\|---\|---\|---\|---\|---\|---\|---\|\n\| US-1 \| ${time} \| - \| - \| ${time} \| - \| <1s \|\n\| US-2 \| ${time} \| - \| - \| - \| <1s \| - \|\n\nA time with \(n\) after it adds up n of them: claims of the stage, or runs of the job\.\n$`), timings);
+  assert.match(timings, new RegExp(String.raw`^The run took ${time}\.\n\n\| Story \| Total \| implementing \| review \| testing \|\n\|---\|---\|---\|---\|---\|\n\| US-1 \| ${time} \| - \| - \| ${time} \|\n\nA time with \(n\) after it adds up n claims of the stage\.\n$`), timings);
 });
 
 test("the report's timings count a rework as the start of implementing: the time a task's next try takes is under implementing, not under the stage that sent it back", async (t) => {
@@ -4344,7 +3849,7 @@ test("a pull request's body longer than 60,000 characters goes without its Timin
 
 // ---- the size of what a courier carries back ----------------------------------------------
 
-test("no output the script reads passes 2,000 characters, however long a story's text, criteria, decisions and findings, a thread's answer or a job's log: a courier copies every byte back", (t) => {
+test("no output the script reads passes 2,000 characters, however long a story's text, criteria, decisions and findings or a thread's answer: a courier copies every byte back", (t) => {
   const huge = (label, n) => `${label}: ${'a "quoted" line\\ with a backslash, and a new one\n'.repeat(n)}`;
   const many = (n, make) => Array.from({ length: n }, (_, i) => make(i));
   const files = many(30, (j) => `src/a-rather-long-folder-name/and-a-longer-file-name-${j}.rs`);
@@ -4379,7 +3884,6 @@ test("no output the script reads passes 2,000 characters, however long a story's
   const go = (name, fields = {}) => sized(stepArgv(dirs, run, name, { opId: `${name}-${++ops}`, ...fields }));
   const { run, dir } = sized(startArgv());
 
-  go("checks-set", { checks: { seed: "./seed", lint: "./lint" } });
   go("unblock-pass");
   go("clarity-pending");
   for (const key of ["US-1", "US-2", "US-3"]) go("context", { key });
@@ -4396,10 +3900,7 @@ test("no output the script reads passes 2,000 characters, however long a story's
   go("move", { key: "US-1", to: "reviewed" });
   go("claim", { key: "US-1", stage: "testing" });
   const { head } = go("task-ready", { key: "US-1" });
-  const { id } = go("job-start", { name: "fast", key: "US-1", cmd: `i=0; while [ $i -lt 2000 ]; do echo "error \\"$i\\" at C:\\\\path\\\\to\\\\file.rs, line $i"; i=$((i+1)); done; exit 1`, cwd: dir });
-  go("job-wait", { id, maxSeconds: 30 });
-  go("job-kill", { id });
-  // A check that left more than 20 files behind, as a report folder does.
+  // A verifier that left more than 20 files behind, as a report folder does.
   for (let i = 0; i < 30; i++) writeFileSync(join(dir, `a-rather-long-name-of-a-report-file-that-a-check-left-${i}.txt`), "left\n");
   go("work-clean", { to: head });
   go("work-base");
@@ -4408,10 +3909,10 @@ test("no output the script reads passes 2,000 characters, however long a story's
   go("tests-due");
   go("tests-land");
   go("claim", { key: "US-2", stage: "review" });
-  go("finding", { key: "US-2", stage: "testing", findings: [{ text: huge("a check failed", 100), files, job: id }, { text: huge("a defect", 100), files }], counts: true });
+  go("finding", { key: "US-2", stage: "testing", findings: [{ text: huge("a check failed", 100), files }, { text: huge("a defect", 100), files }], counts: true });
   go("rework", { key: "US-2" });
   go("release", { key: "US-2" });
-  go("thread-open", { key: "US-2", title: huge("US-2: a question", 5), body: huge("the options", 200), job: id });
+  go("thread-open", { key: "US-2", title: huge("US-2: a question", 5), body: huge("the options", 200) });
   go("park", { key: "US-2" });
   go("unblock", { key: "US-2" });
   // The batches the script sends carry several bodies in one answer.
@@ -4429,7 +3930,7 @@ test("no output the script reads passes 2,000 characters, however long a story's
   t.diagnostic(`the largest outputs: ${JSON.stringify([...sizes].sort((a, b) => b[1] - a[1]).slice(0, 3))}`);
   const over = sizes.filter(([, n]) => n > 2000);
   assert.deepEqual(over, [], `the largest: ${JSON.stringify([...sizes].sort((a, b) => b[1] - a[1]).slice(0, 5))}`);
-  assert.ok(sizes.length >= 43, sizes.length);
+  assert.ok(sizes.length >= 39, sizes.length);
 });
 
 // ---- a run across parts -----------------------------------------------------------------
@@ -4449,14 +3950,14 @@ test("a start whose track waits on a task of another part's track opens that par
 
   assert.equal(body.ok, true, body.error);
   const head = svcSha(dirs, "HEAD");
-  assert.deepEqual(body.units, [{ track: "svc", part: "svc", root: dirs.svc, dir: dirs.svcWork, branch: "deliver/board", checks: body.checks, tip: head, tree: false }]);
+  assert.deepEqual(body.units, [{ track: "svc", part: "svc", root: dirs.svc, dir: dirs.svcWork, branch: "deliver/board", tip: head, tree: false }]);
   assert.deepEqual([body.branch, body.dir, body.root], ["deliver/board", work(dirs), dirs.repo]);
   assert.deepEqual([svcSha(dirs, "refs/heads/deliver/board"), svcSha(dirs, landedRef)], [head, head]);
   assert.deepEqual([where(dirs.svcWork), readdirSync(join(dirs.root, "svc-stories"))], [[head, "deliver/board", ""], ["_deliver"]]);
   assert.deepEqual([readLock(dirs).run, JSON.parse(readFileSync(dirs.svcLock, "utf8")).run], [body.run, body.run]);
   assert.match(readFileSync(join(dirs.svc, ".git", "info", "exclude"), "utf8"), /^\.omni\/$/m);
   const info = JSON.parse(readFileSync(runFile(dirs, body.run, "run.json"), "utf8"));
-  assert.deepEqual([info.slug, info.units], ["board", { svc: { part: "svc", root: dirs.svc, partDir: "api", needs: ["US-1"], checks: body.checks, tip: head, base: "main" } }]);
+  assert.deepEqual([info.slug, info.units], ["board", { svc: { part: "svc", root: dirs.svc, partDir: "api", needs: ["US-1"], tip: head, base: "main" } }]);
 
   const alone = scratch(t, [story("US-1", { track: "board" }), story("US-2", { track: "svc" })], [], {}, { svc: true });
   const one = start(alone);
@@ -4490,21 +3991,6 @@ test("list gives the foreign tasks the run builds first, with trackOf naming the
   const body = step(dirs, run, "list");
 
   assert.deepEqual([body.pickable, body.trackOf, body.waiting], [["US-1", "US-3"], { "US-1": "svc" }, []]);
-});
-
-test("every job of a run with a foreign part gets OMNI_PART_<PART>_ROOT, the delivery worktree of its repository, which is at its landed commit while a task of another repository runs, and OMNI_PART_<PART>_DIR, the part's folder there", (t) => {
-  const dirs = twoParts(t);
-  const { run, dir } = start(dirs);
-  const out = join(dirs.root, "env.txt");
-  // A task of the other part that ended without landing left its folder at the landed commit.
-  const built = taskWork(dirs, run, "US-1", "api/endpoint.rs", { track: "svc" });
-  step(dirs, run, "task-shelve", { key: "US-1", track: "svc" });
-
-  const job = step(dirs, run, "job-start", { name: "stack_up", cmd: `printf '%s\\n%s\\n' "$OMNI_PART_SVC_ROOT" "$OMNI_PART_SVC_DIR" > '${out}'`, cwd: dir, waitSeconds: 30 });
-
-  assert.deepEqual([job.ok, job.done, job.result.ok], [true, true, true]);
-  assert.equal(readFileSync(out, "utf8"), `${dirs.svcWork}\n${join(dirs.svcWork, "api")}\n`);
-  assert.deepEqual([built.dir, where(dirs.svcWork)], [dirs.svcWork, [svcSha(dirs, "refs/omni/landed/board"), "deliver/board", ""]]);
 });
 
 test("finish in a run across two repositories pushes each one's deliver/<slug> and opens a pull request in each, both titled with the start track and with the report as their text, whose second line lists both; the locks of both are given up and the Run thread gets one report", (t) => {

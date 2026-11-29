@@ -29,9 +29,8 @@
 //   failed, such as a write cut short, which the repeat carries on; retry
 //   false when the repeat would be refused the same way: the board refused
 //   the write (a claim of a story that is not waiting, or that another run
-//   holds), another run holds the lock, checks that omni cannot read, a
-//   delivery worktree that is not at the landed commit, a payload the step
-//   cannot take.
+//   holds), another run holds the lock, a delivery worktree that is not at
+//   the landed commit, a payload the step cannot take.
 // - A step that writes records its body under its step name and opId in
 //   .omni/runs/<runId>/applied.json once it worked, and a repeat of that opId
 //   gets the recorded body back without running again: a retried courier
@@ -86,7 +85,7 @@
 //   dir (the delivery worktree), thread (the Run thread),
 //   tree (whether the track has a behaviour tree), how ({operations,
 //   tables}: the IDs of the track's docs Operations and Tables, or null,
-//   which run.json keeps too), checks, base (the branch checked out in the
+//   which run.json keeps too), base (the branch checked out in the
 //   root, or null; run.json keeps it, and the pull request goes into it
 //   whatever is checked out when the run ends),
 //   setupTask (the key of the task "Set up the project"
@@ -115,8 +114,8 @@
 //   take gets refs/omni/base/<key>: its merge-base with what has landed, or
 //   the tip a restart replaced, where .omni/replaced-<slug> lists one it
 //   holds. A setup run, one with a setupTask, does nothing with
-//   git: branch, tip and dir are null and the checks empty, and the root may
-//   be a folder with no repository. A folder without one and no setup task is
+//   git: branch, tip and dir are null, and the root may be a folder with no
+//   repository. A folder without one and no setup task is
 //   refused, with the reason. A track whose open tasks wait, also through a
 //   chain, on open tasks of other tracks gets those tracks as units: each
 //   track's part (omni track list, omni part list) and that part's folder
@@ -126,8 +125,8 @@
 //   is done keeps that track as a unit with nothing to build (needs empty)
 //   while its repository, one other than the root's, has commits on
 //   deliver/<slug> that the branch checked out there lacks, the work an
-//   earlier run landed there and nobody merged yet: the run's checks still
-//   get that landed code, and finish its pull request. That goes for the
+//   earlier run landed there and nobody merged yet: the run's verifiers
+//   still get that landed code, and finish its pull request. That goes for the
 //   done blockers of every task of the track, its done ones too, while one
 //   of its tasks is open, and for those a done blocker had itself, on a
 //   third track. Such a unit whose part's repository cannot be found here is
@@ -135,12 +134,12 @@
 //   on another track asks omni nothing more.
 //   Each repository other than the
 //   root's gets what the root's does: its lock under the run's id, .omni/
-//   excluded, its stories folder, deliver/<slug of the start track>, its
-//   delivery worktree and its checks. The body then has units ([{track, part,
-//   root, dir, branch, checks, tip, tree}], dir the delivery worktree of a
+//   excluded, its stories folder, deliver/<slug of the start track> and its
+//   delivery worktree. The body then has units ([{track, part,
+//   root, dir, branch, tip, tree}], dir the delivery worktree of a
 //   repository of the unit's own, else null, tree whether that track has a
 //   behaviour tree of its own), and run.json slug and units ({[track]:
-//   {part, root, partDir, needs, checks, tip, base}}, needs the keys of the
+//   {part, root, partDir, needs, tip, base}}, needs the keys of the
 //   tasks the run builds there, base the branch checked out in that
 //   repository); a run of one track has neither
 // - list {}: waiting (the implemented and reviewed stories not blocked,
@@ -166,14 +165,13 @@
 //   per run, into <root>/.omni/runs/<run>/design, whose manifest.json gives
 //   each board's files; a failure is not remembered, and is refused with
 //   retry false
-// - setup-check {key}: key, outcome: ready with head and checks (stored in
-//   run.json under those checks-set gave), or not_ready with reason; whether
-//   the setup task left a repository with a commit, nothing uncommitted
-//   outside .omni/ and a fast check
+// - setup-check {key}: key, outcome: ready with head, or not_ready with
+//   reason; whether the setup task left a repository with a commit and
+//   nothing uncommitted outside .omni/
 // - setup-land {key}: key, head, files (how many paths of git ls-files it
 //   recorded, at most 200); the setup task's criteria ticked, its findings
 //   resolved, and done
-// - repo-open {}: branch, tip, dir, checks, base, setup (the ID of the
+// - repo-open {}: branch, tip, dir, base, setup (the ID of the
 //   project-level Setup doc, or null), log; what start does with git in a
 //   run without a setup task, once the setup task has landed. run.json keeps
 //   the tip and the base
@@ -181,8 +179,7 @@
 //   {key} and unblock {key}: key, status, blocked, holder. rework moves a
 //   story sent back to the backlog and claims it for implementing, in one
 //   call, so that no story planned on its files is claimed in between
-// - finding {key, stage, findings: [{text, files, job?}], counts}: key,
-//   attempt. A finding that names a job gets the end of its log
+// - finding {key, stage, findings: [{text, files}], counts}: key, attempt
 // - decision {key, question, choice, by}: key, recorded (false when the
 //   story has that question with that choice already)
 // - obligations {key, indexes, kind?}: key, recorded (how many it wrote); the
@@ -193,9 +190,8 @@
 // - files {key}: key, files (how many): what the task committed in the
 //   delivery worktree since its base, as its files_changed. Refused for a
 //   key that is not the task open there
-// - thread-open {title, body, key?, job?}: thread, and key when given. A
-//   body that names a job gets the end of its log. Only a question in a
-//   track without a behaviour tree opens one
+// - thread-open {title, body, key?}: thread, and key when given. Only a
+//   question in a track without a behaviour tree opens one
 // - question-ask {key, question, node?, recommendation?, options?, asker,
 //   block?}: key, question (the question's ID), node (its node_id); asks on
 //   the payload's node, else the task's first Covers node, else `.`,
@@ -220,18 +216,6 @@
 // - clarity-record {key}: key, hash. The hash leaves out what the run itself
 //   writes: the links to the track's Operations and Tables docs (run.json's
 //   how), and the decisions by agent
-// - checks-set {checks: {name: command}}: checks, all six
-// - job-start {name, key?, cmd, cwd, limitMinutes?, waitSeconds?}: id, log.
-//   The command runs with OMNI_RUN set to the run, and OMNI_STORY to the key
-//   when given; in a run with units in repositories of their own, also with
-//   OMNI_PART_<PART>_ROOT, that repository's delivery worktree, and
-//   OMNI_PART_<PART>_DIR, the part's folder in it, for each such unit's part
-//   (<PART> upper cased, every character but A-Z and 0-9 as _). With waitSeconds it then waits for the job as job-wait does,
-//   and its body has done too, and once done result
-// - job-wait {id, maxSeconds}: id, done, and once done result
-// - job-kill {id}, or {start}, the opId of a job-start whose answer never
-//   came back: id (null when that start made no job), killed, done, and once
-//   done result
 // - task-open {key}: dir (the delivery worktree, <stories dir>/_deliver, with
 //   deliver/<slug> checked out, made when it is missing), base (the landed
 //   commit the task starts from, which .omni/task-<slug>.json keeps with its
@@ -290,7 +274,7 @@
 //   names the repository
 // - finish {report: {outcomes: [{key, outcome, detail?}], council: {settled,
 //   majority, asked}, journeys?: [line], notes?: [line], uncompared?: [{key,
-//   boards, reason}]}}: thread, posted, report, stopped, pr ({url, created}
+//   boards, reason}]}}: thread, posted, report, pr ({url, created}
 //   or null), pushed and why (why there is no pull request, else null). The
 //   only step that pushes: it pushes the landed commit, refs/omni/landed/<slug>,
 //   as deliver/<slug>, never the branch's tip, to the remote of the base
@@ -306,41 +290,19 @@
 //   repository's lock is given up
 // Outputs stay small, since a courier repeats every byte: whatever a story
 // holds, no output the script reads passes about 2,000 characters. No output
-// carries story content (text, criteria, decisions, findings), doc text or a
-// job's output: the agents read the story with omni story read, docs with
-// omni doc read and a job's log by the path job-start gives, and the helper
-// writes from the board, or from the log, what quotes them (a finding, a
-// thread, the report). Of a list of files or log lines an output gives at
-// most 20.
+// carries story content (text, criteria, decisions, findings) or doc text:
+// the agents read the story with omni story read and docs with omni doc
+// read, and the helper writes from the board what quotes them (the report).
+// Of a list of files or log lines an output gives at most 20.
 //
 // The delivery folder, task by task: task-open; the task's agents commit on
-// deliver/<slug> there; task-ready; the checks as jobs in the folder, with
-// work-base and work-back around a check that runs once more without the
-// task; work-back and work-clean, for what they left behind; task-land, or
-// task-shelve for a task that ends any other way.
+// deliver/<slug> there; task-ready; the verifier, which runs the code's
+// checks there; work-back and work-clean, for what it left behind;
+// task-land, or task-shelve for a task that ends any other way.
 //
 // Left as they are:
-// - A job's command can leave members of its group running in the background
-//   after its leader exited: the job ends with its leader, and nothing stops
-//   them.
 // - A thread whose `thread create` was cut off after the board made it stays
 //   without a post: the repeat cannot know its id, and creates another.
-//
-// Jobs are commands that take longer than a courier's Bash call. job-start
-// starts a detached supervisor (this file's hidden __supervise) and returns.
-// The supervisor runs the command in a process group of its own with no
-// stdin, with OMNI_RUN and OMNI_STORY in its environment, so that a project's
-// check can tell runs and stories apart (a seed that makes a user per story),
-// its output going straight to .omni/runs/<runId>/jobs/<id>.log, and
-// writes the result, {ok, code, signal, timedOut, durationMs, started, ended},
-// to <id>.json when it ends; <id>.job.json holds the job and its pids. At its
-// limit the group gets SIGTERM, then SIGKILL 10 s later. A job whose
-// supervisor died without a result is lost: job-wait, job-kill and start stop
-// its group the same way when ps shows that the group's leader is still the
-// process the job started. A stopped job can leave behind what it started
-// outside its group, such as containers in a VM: cleaning those up is the
-// project's job, in its stack_up or a preflight.
-// OMNI_DELIVER_KILL_GRACE_MS sets that grace, for tests.
 
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -373,11 +335,6 @@ const span = (ms) => (ms >= 60000 ? `${+(ms / 60000).toFixed(1)} min` : `${+(ms 
 const MAX_DELAY_MS = 2 ** 31 - 1
 const delay = (ms) => (ms > 0 ? Math.min(Math.round(ms), MAX_DELAY_MS) : 0)
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, delay(ms)))
-const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay(ms))
-// A wait in seconds, at most 480 so that it fits a courier's Bash call; 480
-// when the payload gives none. Exported for its test: a wait of 480 s is
-// too long for one.
-export const waitSeconds = (s) => (typeof s === 'number' ? Math.min(Math.max(s, 0), MAX_SLEEP_S) : MAX_SLEEP_S)
 
 // A long story list or doc read passes the 1 MB that execFileSync takes by default.
 const MAX_BUFFER = 64 * 1024 * 1024
@@ -497,7 +454,7 @@ const recordedOp = (root, runId, step, opId) => {
   const ops = (readJson(appliedPathOf(root, runId)) || {})[step] || {}
   return Object.hasOwn(ops, opId) ? ops[opId] : null
 }
-// run.json holds the run: its track, root, thread, checks, the tip of
+// run.json holds the run: its track, root, thread, the tip of
 // deliver/<slug> and the branch checked out (base) at its start, the track's
 // how, and the stories it landed.
 const runPathOf = (root, runId) => path.join(runDirOf(root, runId), 'run.json')
@@ -575,235 +532,8 @@ const dropLock = (root, runId) => withLock(lockPathOf(root), () => {
   if (held && held.run === runId) fs.rmSync(lockPathOf(root), { force: true })
 })
 
-// ---- jobs: commands that take longer than a courier's Bash call ------------
-const SELF = fileURLToPath(import.meta.url)
-const SUPERVISE = '__supervise'
-// A job's limit, from limitMinutes rounded to whole milliseconds; 45 minutes,
-// the default limit of a command, when it is not a number above 0.
-const JOB_MS = 45 * 60000
-const jobLimitMs = (minutes) => (typeof minutes === 'number' && minutes > 0 ? Math.max(delay(minutes * 60000), 1) : JOB_MS)
-// A stopped job's group gets SIGKILL this long after its SIGTERM.
-const KILL_GRACE_MS = 10000
-const graceMs = () => delay(Number(process.env.OMNI_DELIVER_KILL_GRACE_MS) || KILL_GRACE_MS)
-// What a finding or a thread that names a job quotes of its log: its last
-// 2 KB, from the first whole character.
-const TAIL_BYTES = 2048
-const jobsDirOf = (root, runId) => path.join(runDirOf(root, runId), 'jobs')
-const jobFiles = (dir, id) => ({ job: path.join(dir, `${id}.job.json`), log: path.join(dir, `${id}.log`), result: path.join(dir, `${id}.json`) })
-// A job's id: its key and name, and a number that makes it new in the run. The
-// log is created with it, exclusively, so two job-starts at once never share one.
-const newJobId = (dir, label) => {
-  fs.mkdirSync(dir, { recursive: true })
-  const base = label.replace(/[^A-Za-z0-9._-]+/g, '-')
-  for (let n = 1; ; n++) {
-    try {
-      fs.closeSync(fs.openSync(jobFiles(dir, `${base}-${n}`).log, 'wx'))
-      return `${base}-${n}`
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e
-    }
-  }
-}
-const jobAt = (dir, id) => {
-  const files = jobFiles(dir, id)
-  const job = readJson(files.job)
-  return job ? { ...job, files } : null
-}
-const jobsOf = (root, runId) => {
-  const dir = jobsDirOf(root, runId)
-  let names = []
-  try { names = fs.readdirSync(dir) } catch {}
-  return names.filter((n) => n.endsWith('.job.json')).map((n) => jobAt(dir, n.slice(0, -'.job.json'.length))).filter(Boolean)
-}
-const runsIn = (root) => { try { return fs.readdirSync(path.join(root, '.omni', 'runs')) } catch { return [] } }
-// Whether the job's supervisor runs: true when its pid runs this file's
-// __supervise on the job, false when it runs nothing or something else (a
-// pid is reused once its process ended), null when ps cannot tell.
-const supervising = (runId, job) => {
-  if (!Number.isInteger(job.supervisor) || !alive(job.supervisor)) return false
-  const args = tryRun('ps', ['-ww', '-o', 'args=', '-p', String(job.supervisor)])
-  if (args === null) return null
-  return args.includes(SUPERVISE) && args.includes(path.join(runId, 'jobs', `${job.id}.job.json`))
-}
-// Whether the leader of a job's group, pid = pgid, still runs the job's
-// command: whether it is the process the supervisor started for it, which
-// ps shows running since the job started. Its arguments cannot tell: a shell
-// runs a simple command by exec, without the variables set in front of it
-// and its redirections. A pid that was reused started later, and is never
-// signalled.
-const leading = (job) => {
-  if (!Number.isInteger(job.pgid) || job.pgid <= 0 || !alive(job.pgid)) return false
-  // ps's etime: [[dd-]hh:]mm:ss.
-  const m = (tryRun('ps', ['-o', 'etime=', '-p', String(job.pgid)]) || '').trim().match(/^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/)
-  const started = Date.parse(job.started)
-  if (!m || !Number.isFinite(started)) return false
-  const age = ((Number(m[1] || 0) * 24 + Number(m[2] || 0)) * 60 + Number(m[3])) * 60 + Number(m[4])
-  return Math.abs((Date.now() - started) / 1000 - age) <= 2
-}
-const groupGone = (pgid) => { try { process.kill(-pgid, 0); return false } catch (e) { return e.code === 'ESRCH' } }
-// A job whose supervisor is gone without its result is lost: its supervisor
-// was killed itself.
-const lose = (job) => {
-  const lost = { ok: false, code: null, signal: null, timedOut: false, durationMs: null, started: job.started || null, ended: null, error: `the supervisor of the job ${job.id} ended without its result` }
-  writeJson(job.files.result, lost)
-  return lost
-}
-// A job's result once it has ended. One whose supervisor is gone is stopped,
-// if its command still runs, and lost.
-const endOf = (runId, job, ask = false) => {
-  const result = readJson(job.files.result)
-  if (result) return result
-  if (alive(job.supervisor) && !(ask && supervising(runId, job) === false)) return null
-  const late = readJson(job.files.result)
-  if (late) return late
-  stopJobs([{ run: runId, job }])
-  return readJson(job.files.result) || lose(job)
-}
-const tailOf = (file) => {
-  let fd
-  try { fd = fs.openSync(file, 'r') } catch { return '' }
-  try {
-    const size = fs.fstatSync(fd).size
-    const n = Math.min(size, TAIL_BYTES)
-    const bytes = Buffer.alloc(n)
-    fs.readSync(fd, bytes, 0, n, size - n)
-    // A cut inside a character drops its continuation bytes.
-    let from = 0
-    if (size > n) while (from < n && (bytes[from] & 0xc0) === 0x80) from++
-    return bytes.subarray(from).toString('utf8')
-  } finally {
-    fs.closeSync(fd)
-  }
-}
-// The end of a job's log as a finding or a thread the helper writes quotes
-// it: the script names the job by its id, and no courier carries its output.
-// null for a job the run does not have.
-const jobTail = (root, runId, id) => {
-  const job = typeof id === 'string' && /^[\w.-]+$/.test(id) ? jobAt(jobsDirOf(root, runId), id) : null
-  return job ? `The end of its output:\n\`\`\`\n${tailOf(job.files.log).replace(/\n+$/, '')}\n\`\`\`` : null
-}
-// The jobs of these runs that have not ended, as {run, job}.
-const runningJobs = (root, runIds) => runIds.flatMap((run) => jobsOf(root, run).filter((job) => !fs.existsSync(job.files.result)).map((job) => ({ run, job })))
-// Stops jobs that have not ended: SIGTERM to each one's supervisor, which
-// stops the job's group as at its limit. A job whose supervisor is gone gets
-// what the supervisor would have done: SIGTERM to its group when its leader
-// still runs the job's command, SIGKILL after the grace unless the group is
-// gone, and the result that says it is lost. A wait, the grace and 2 s at
-// most, until they have ended. Only a supervisor that ps shows to be one is
-// signalled, and ps that cannot tell signals nothing. Gives those stopped.
-const stopJobs = (list) => {
-  const supervised = []
-  const orphans = []
-  for (const entry of list) {
-    if (fs.existsSync(entry.job.files.result)) continue
-    const supervisor = supervising(entry.run, entry.job)
-    if (supervisor === true) {
-      try { process.kill(entry.job.supervisor, 'SIGTERM'); supervised.push(entry) } catch {}
-    } else if (supervisor === false) {
-      if (leading(entry.job)) { try { process.kill(-entry.job.pgid, 'SIGTERM'); orphans.push(entry) } catch {} }
-      if (!orphans.includes(entry)) lose(entry.job)
-    }
-  }
-  const killAt = Date.now() + graceMs()
-  const until = killAt + 2000
-  let killed = false
-  const running = () => supervised.some(({ job }) => !fs.existsSync(job.files.result) && alive(job.supervisor)) || orphans.some(({ job }) => !groupGone(job.pgid))
-  while (running() && Date.now() < until) {
-    if (!killed && Date.now() >= killAt) {
-      killed = true
-      for (const { job } of orphans) { try { process.kill(-job.pgid, 'SIGKILL') } catch {} }
-    }
-    nap(50)
-  }
-  for (const { job } of orphans) lose(job)
-  return [...supervised, ...orphans]
-}
-
-// The supervisor of one job, detached from the job-start that spawned it.
-// It runs the command in a group of its own and writes the result when the
-// command ends. At the limit, or on SIGTERM, the group gets SIGTERM, and
-// SIGKILL after the grace, armed whatever the leader does: a member that
-// ignores SIGTERM outlives its leader. The result comes once the group is gone
-// (ESRCH) or has had its SIGKILL. Messages name the job, never its command.
-const supervise = async (jobFile) => {
-  const job = readJson(jobFile)
-  if (!job) return
-  const files = jobFiles(path.dirname(jobFile), job.id)
-  const note = (text) => { try { fs.appendFileSync(files.log, text) } catch {} }
-  const started = new Date()
-  let child = null
-  let stopping = null
-  let signalled = false
-  let killed = false
-  let killer = null
-  const toGroup = (signal) => { try { process.kill(-child.pid, signal) } catch {} }
-  // The first reason stays. A stop asked for before the command started
-  // reaches it once it has.
-  const stop = (why) => {
-    if (!stopping) stopping = why
-    if (signalled || !child || !child.pid) return
-    signalled = true
-    toGroup('SIGTERM')
-    killer = setTimeout(() => {
-      killed = true
-      toGroup('SIGKILL')
-    }, graceMs())
-  }
-  process.on('SIGTERM', () => stop('request'))
-  // One supervisor to a job: one started by a repeated job-start finds the job
-  // started, and leaves. So does one that finds the job ended already: a
-  // job-kill found it before it started, and recorded it lost.
-  const mine = withLock(jobFile, () => {
-    const now = readJson(jobFile)
-    if (!now || now.started || fs.existsSync(files.result)) return false
-    const out = fs.openSync(files.log, 'a')
-    const env = { ...process.env, ...(now.env || {}), OMNI_RUN: now.run }
-    if (now.key) env.OMNI_STORY = now.key
-    else delete env.OMNI_STORY
-    try {
-      // Straight to the log's descriptor: nothing is decoded on the way.
-      child = spawn(now.cmd, { cwd: now.cwd, shell: true, detached: true, stdio: ['ignore', out, out], env })
-    } finally {
-      fs.closeSync(out)
-    }
-    writeJson(jobFile, { ...now, supervisor: process.pid, pgid: child.pid ?? null, started: started.toISOString() })
-    return true
-  })
-  if (!mine) return
-  const exit = new Promise((resolve) => {
-    child.once('exit', (code, signal) => resolve({ code, signal }))
-    child.once('error', (error) => resolve({ error }))
-  })
-  if (stopping) stop(stopping)
-  const limit = setTimeout(() => stop('limit'), delay(job.limitMs))
-  const { code = null, signal = null, error } = await exit
-  clearTimeout(limit)
-  const why = stopping
-  if (why && child.pid) {
-    const gone = () => { try { process.kill(-child.pid, 0); return false } catch (e) { return e.code === 'ESRCH' } }
-    while (!killed && !gone()) await pause(50)
-    clearTimeout(killer)
-  }
-  if (error) note(`The job ${job.id} could not start: ${error.message}\n`)
-  else if (why === 'limit') note(`\nTimed out: the job ${job.id} ran past its limit of ${span(job.limitMs)} and was stopped.\n`)
-  else if (why === 'request') note(`\nStopped: the job ${job.id} was stopped before it ended.\n`)
-  const ended = new Date()
-  writeJson(files.result, {
-    ok: !why && !error && code === 0,
-    code,
-    signal,
-    timedOut: why === 'limit',
-    durationMs: ended - started,
-    started: started.toISOString(),
-    ended: ended.toISOString(),
-    ...(error ? { error: `the job ${job.id} could not start: ${error.message}` } : {}),
-  })
-  process.exit(0)
-}
-
 // ---- the board and the checkout of one run ---------------------------------
 const WORKING = ['implementing', 'review', 'testing']
-const CHECKS = ['fast', 'stack_up', 'stack', 'stack_reset', 'stack_down', 'seed', 'lint']
 const slugOf = (track) => track.toLowerCase().replace(/[^a-z0-9]/g, '-')
 // omni refuses a command without an agent identity: the helper acts as the
 // run's deliver agent.
@@ -910,25 +640,6 @@ const withTracks = (entries, keys) => {
   const trackOf = trackOfKeys(entries, keys)
   return Object.keys(trackOf).length ? { trackOf } : {}
 }
-// The variables a check gets for each foreign unit in a repository of its
-// own: OMNI_PART_<PART>_ROOT, the delivery worktree of that repository, and
-// OMNI_PART_<PART>_DIR, the part's folder in it, <PART> the part's name upper
-// cased, with every other character than A-Z and 0-9 as _. So a check of the
-// start repository, such as its stack_up, runs the other parts' landed code:
-// a task that ends without landing leaves its folder at the landed commit
-// (task-shelve), so that is what the folder holds while a task of another
-// repository runs.
-const partEnv = (runRoot, info) => {
-  const env = {}
-  for (const unit of foreignUnits(info)) {
-    if (!unit.part || real(unit.root) === real(runRoot)) continue
-    const name = String(unit.part).toUpperCase().replace(/[^A-Z0-9]/g, '_')
-    const dir = path.join(storiesDirOf(unit.root), '_deliver')
-    env[`OMNI_PART_${name}_ROOT`] = dir
-    env[`OMNI_PART_${name}_DIR`] = path.join(dir, unit.partDir || '')
-  }
-  return env
-}
 // The foreign units of a start track: a breadth-first walk over the blockers
 // of its tasks, across tracks. An open task's open blockers are built: their
 // keys are their unit's needs, and the walk goes on through them. A blocker
@@ -937,7 +648,7 @@ const partEnv = (runRoot, info) => {
 // be merged (see below), and the walk goes on through it, to the done
 // blockers it had on a third track. The start track's done tasks are walked
 // for that too: the task that waited on the other part may have landed while
-// a later one, which waits on nothing, is still open, and its checks run
+// a later one, which waits on nothing, is still open, and its verifier runs
 // that part's landed code all the same. A start track with no open task
 // keeps no unit: its run builds nothing. Then each unit's part (omni track
 // list, omni part list) and its folder (omni part where), whose git checkout
@@ -1272,19 +983,6 @@ const clarityHash = (b, story, info) => {
   }))
 }
 
-// Waits for a job to end, for `seconds` at most (480, and by default): done
-// with its result, or done false while it still runs.
-const waitForJob = async (b, job, seconds) => {
-  const until = Date.now() + waitSeconds(seconds) * 1000
-  for (;;) {
-    // At the end of the wait ps also says whether the pid is still the supervisor's.
-    const result = endOf(b.runId, job, Date.now() >= until)
-    if (result) return { done: true, result }
-    if (Date.now() >= until) return { done: false }
-    await pause(Math.min(100, until - Date.now()))
-  }
-}
-
 // The payload fields a step needs; its error names the missing ones.
 const missing = (payload, ...names) => {
   const absent = names.filter((n) => typeof payload[n] !== 'string' || !payload[n])
@@ -1316,28 +1014,24 @@ const took = (ms) => {
   return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
 }
 const STAGES = ['implementing', 'review', 'testing']
-// How long each story took: from its first step to its last; in each stage,
-// from a claim the board took to the story's last step before its next one,
-// which takes in the agents between them; and in its jobs, by name in order. A
-// count after a time says how many there were. A rework is the claim of a
-// story's next try, for implementing: the script sends it in place of a
-// claim, and its payload names no stage.
-const timingTable = (records, jobs) => {
+// How long each story took: from its first step to its last; and in each
+// stage, from a claim the board took to the story's last step before its next
+// one, which takes in the agents between them. A count after a time says how
+// many claims there were. A rework is the claim of a story's next try, for
+// implementing: the script sends it in place of a claim, and its payload
+// names no stage.
+const timingTable = (records) => {
   const at = (iso) => Date.parse(iso)
   const keyed = records.filter((r) => r.key).sort((x, y) => at(x.started) - at(y.started))
-  const ended = jobs.filter((j) => j.key && j.result && Number.isFinite(j.result.durationMs))
-  const keys = [...new Set([...keyed.map((r) => r.key), ...ended.map((j) => j.key)])]
+  const keys = [...new Set(keyed.map((r) => r.key))]
   if (keys.length === 0) return '- none'
-  const names = [...new Set(ended.map((j) => j.name))].sort()
-  const columns = [...STAGES, ...names.map((n) => `job ${n}`)]
   const add = (times, column, ms) => {
     const [sum, n] = times.get(column) || [0, 0]
     times.set(column, [sum + ms, n + 1])
   }
   const rows = keys.map((key) => {
     const mine = keyed.filter((r) => r.key === key)
-    const theirs = ended.filter((j) => j.key === key)
-    const spans = [...mine.map((r) => [at(r.started), at(r.ended)]), ...theirs.map((j) => [at(j.result.started), at(j.result.ended)])]
+    const spans = mine.map((r) => [at(r.started), at(r.ended)])
     const times = new Map()
     let open = null
     const close = () => { if (open) add(times, open.stage, open.to - open.from) }
@@ -1348,15 +1042,14 @@ const timingTable = (records, jobs) => {
       } else if (open) open.to = Math.max(open.to, at(r.ended))
     }
     close()
-    for (const j of theirs) add(times, `job ${j.name}`, j.result.durationMs)
-    const cells = columns.map((c) => {
+    const cells = STAGES.map((c) => {
       const [sum, n] = times.get(c) || [0, 0]
       return n ? `${took(sum)}${n > 1 ? ` (${n})` : ''}` : '-'
     })
     return `| ${key} | ${took(Math.max(...spans.map((s) => s[1])) - Math.min(...spans.map((s) => s[0])))} | ${cells.join(' | ')} |`
   })
-  const head = ['Story', 'Total', ...STAGES, ...names]
-  return [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows, '', 'A time with (n) after it adds up n of them: claims of the stage, or runs of the job.'].join('\n')
+  const head = ['Story', 'Total', ...STAGES]
+  return [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows, '', 'A time with (n) after it adds up n claims of the stage.'].join('\n')
 }
 // A text cut to n characters at most, ending in … when it was cut.
 const cut = (text, n) => (text.length > n ? `${text.slice(0, n - 1)}…` : text)
@@ -1420,7 +1113,6 @@ const reportText = (b, info, report) => {
   const count = (n) => (Number.isInteger(n) && n > 0 ? n : 0)
   const settled = count(council.settled)
   const checks = stories.flatMap((s) => (s.criteria || []).filter((c) => c && c.pending).map((c) => `${s.key}: ${criterionOf(c).text}`))
-  const jobs = jobsOf(b.runRoot, b.runId).map((job) => ({ ...job, result: readJson(job.files.result) }))
   const began = Date.parse(info.started)
   const open = (s) => s.status !== 'done' && s.status !== 'cancelled'
   const listed = new Set(landed.map((l) => l.key))
@@ -1432,10 +1124,7 @@ const reportText = (b, info, report) => {
   const failedLines = parked.map((s) => {
     const { findings } = findingsOf(s)
     const last = findings.length ? findings[findings.length - 1].findings : []
-    // Only the finding's own text, without the end of a failed check's log
-    // that jobTail put after it for the next implementer: the report is the
-    // pull request's text, and a check can print a password.
-    return [`${named(s.key)}: parked after ${tries} tries`, ...last.map((f) => `  - ${cut(f.text.split('\n\nThe end of its output:\n')[0].replace(/\s+/g, ' ').trim(), 300)}`)].join('\n')
+    return [`${named(s.key)}: parked after ${tries} tries`, ...last.map((f) => `  - ${cut(f.text.replace(/\s+/g, ' ').trim(), 300)}`)].join('\n')
   })
   for (const o of list(report.outcomes)) {
     if (!o.key || o.outcome !== 'failed' || listed.has(o.key)) continue
@@ -1483,7 +1172,7 @@ const reportText = (b, info, report) => {
     `## Pending human checks\n${unread || lines(checks)}`,
     `## Council\n- ${settled} question${settled === 1 ? '' : 's'} settled by the council, ${count(council.majority)} of them by a majority of 2, ${count(council.asked)} sent to the human`,
     `## Journeys\n${lines(list(report.journeys).map(String))}`,
-    `## Timings\n${Number.isFinite(began) ? `The run took ${took(Date.now() - began)}.\n\n` : ''}${timingTable(timingsOf(b.runRoot, b.runId), jobs)}`,
+    `## Timings\n${Number.isFinite(began) ? `The run took ${took(Date.now() - began)}.\n\n` : ''}${timingTable(timingsOf(b.runRoot, b.runId))}`,
   ].join('\n\n')}\n`
 }
 
@@ -1758,9 +1447,8 @@ const STEPS = {
 
   // Whether the setup task, built straight in the root, left a repository
   // the other tasks can build on: the first reason that holds, else ready
-  // with the HEAD commit and the checks, which go into the run's run.json
-  // under those checks-set gave the run. Nothing under .omni/ counts as a
-  // change: the run's own files are there.
+  // with the HEAD commit. Nothing under .omni/ counts as a change: the run's
+  // own files are there.
   'setup-check': (b, p) => missing(p, 'key') || (() => {
     const not = (reason) => ({ key: p.key, outcome: 'not_ready', reason })
     if (!ownTree(b.root)) return not(`${b.root} is not a git repository`)
@@ -1768,12 +1456,8 @@ const STEPS = {
     if (!head) return not('the repository has no commit')
     const dirty = changedFiles(b.root).filter((f) => f !== '.omni' && !f.startsWith('.omni/'))
     if (dirty.length) return not(`uncommitted changes in ${dirty.length} files (${dirty.slice(0, 5).join(', ')})`)
-    let fresh = null
-    try { fresh = JSON.parse(b.omni(['checks', '--json'])) } catch {}
-    if (!fresh || typeof fresh.fast !== 'string' || !fresh.fast.trim()) return not('omni checks gives no fast command: add fast to the [checks] table of .omni.toml')
     excludeOmni(b)
-    const { checks } = updateRun(b.runRoot, b.runId, (info) => ({ ...info, checks: checksOf(fresh, info.set) }))
-    return { key: p.key, outcome: 'ready', head, checks }
+    return { key: p.key, outcome: 'ready', head }
   })(),
 
   // The setup task, checked, is done: what the repository holds becomes its
@@ -1795,9 +1479,8 @@ const STEPS = {
   })(),
 
   // What start does with git in a run without a setup task, once the setup
-  // task has landed: deliver/<slug> at HEAD, the checks, the delivery
-  // worktree. The checks go into run.json under those checks-set gave the
-  // run, and so does the branch checked out, as the run's base: a setup run's
+  // task has landed: deliver/<slug> at HEAD and the delivery worktree. The
+  // branch checked out goes into run.json, as the run's base: a setup run's
   // start did nothing with git, and the setup task may have made the
   // repository since.
   'repo-open': (b) => {
@@ -1808,8 +1491,8 @@ const STEPS = {
     if (plan.ok === false) return { ...plan, retry: plan.retry === true }
     const tip = branchAt(b, plan, log, b.listStories().map((s) => s.key))
     const base = baseOf(b.root)
-    const { checks } = updateRun(b.runRoot, b.runId, (info) => ({ ...info, tip, base, checks: checksOf(plan.checks, info.set) }))
-    return { branch: b.branch, tip, dir: workOf(b), checks, base, setup: setupDocOf(b), log }
+    updateRun(b.runRoot, b.runId, (info) => ({ ...info, tip, base }))
+    return { branch: b.branch, tip, dir: workOf(b), base, setup: setupDocOf(b), log }
   },
 
   claim: stateWrite('claim', ['stage'], (p) => ['--stage', p.stage], (s, p, b) => s.status === p.stage && !!s.holder && s.holder.run === b.runId),
@@ -1833,22 +1516,18 @@ const STEPS = {
   // commits that conflict with what landed since) gets none. An attempt that counts leaves at
   // least one finding, else the budget would not see it. The first try fixes
   // the number, so that a repeat finds what that try wrote and writes only
-  // the rest, instead of counting the attempt twice. A finding that names a
-  // job of the run gets the end of the job's log after its text: the script
-  // never has the output.
+  // the rest, instead of counting the attempt twice.
   finding: (b, p, { marker, mark }) => missing(p, 'key', 'stage') || (() => {
     const counts = p.counts !== false
-    if (!Array.isArray(p.findings) || p.findings.some((f) => !f || typeof f.text !== 'string') || (counts && p.findings.length === 0)) return { ok: false, error: 'the payload needs findings: [{text, files, job?}], at least one when the attempt counts' }
-    const tails = p.findings.map((f) => (f.job === undefined ? '' : jobTail(b.runRoot, b.runId, f.job)))
-    if (tails.includes(null)) return { ok: false, error: `no job ${p.findings.filter((f, i) => tails[i] === null).map((f) => f.job).join(', ')} in run ${b.runId}` }
+    if (!Array.isArray(p.findings) || p.findings.some((f) => !f || typeof f.text !== 'string') || (counts && p.findings.length === 0)) return { ok: false, error: 'the payload needs findings: [{text, files}], at least one when the attempt counts' }
     const story = b.readStory(p.key)
     const fixed = marker && Number.isInteger(marker.attempt)
     const attempt = fixed ? marker.attempt : attemptOf(story) + (counts ? 1 : 0)
     if (!fixed) mark({ attempt })
     const prefix = counts ? `[attempt ${attempt}] ` : ''
     const written = marker ? (story.findings || []).filter((f) => !f.resolved && f.stage === p.stage).map((f) => f.text) : []
-    for (const [i, f] of p.findings.entries()) {
-      const text = `${prefix}${unnumbered(f.text)}${tails[i] ? `\n\n${tails[i]}` : ''}`
+    for (const f of p.findings) {
+      const text = `${prefix}${unnumbered(f.text)}`
       const at = written.indexOf(text)
       if (at !== -1) {
         written.splice(at, 1)
@@ -1910,13 +1589,7 @@ const STEPS = {
     return { key: p.key, files: paths.length }
   })(),
 
-  // A thread that names a job of the run gets the end of the job's log after
-  // its body: the script never has the output.
-  'thread-open': (b, p, { marker, mark }) => missing(p, 'title', 'body') || (() => {
-    const tail = p.job === undefined ? '' : jobTail(b.runRoot, b.runId, p.job)
-    if (tail === null) return { ok: false, error: `no job ${p.job} in run ${b.runId}` }
-    return openThread(b, { key: p.key, title: p.title, body: tail ? `${p.body.replace(/\n+$/, '')}\n\n${tail}\n` : p.body }, marker, mark)
-  })(),
+  'thread-open': (b, p, { marker, mark }) => missing(p, 'title', 'body') || openThread(b, { key: p.key, title: p.title, body: p.body }, marker, mark),
 
   // A question on a behaviour tree node, and the task waits for the answer.
   // The node is the first of the payload's node, the task's first Covers node
@@ -2087,94 +1760,6 @@ const STEPS = {
     })
     return { key: p.key, hash }
   })(),
-
-  // The run's checks live in its run.json: start writes those omni checks
-  // gives, and this merges in others. omni checks gives fast, stack_up and
-  // stack, so this is how a run gets seed or lint, or a check its project
-  // lacks.
-  'checks-set': (b, p) => {
-    if (!p.checks || typeof p.checks !== 'object' || Array.isArray(p.checks)) return { ok: false, error: 'the payload needs checks: {name: command}' }
-    const unknown = Object.keys(p.checks).filter((name) => !CHECKS.includes(name))
-    if (unknown.length) return { ok: false, error: `no check ${unknown.join(', ')}; the checks are ${CHECKS.join(', ')}` }
-    const odd = Object.keys(p.checks).filter((name) => typeof p.checks[name] !== 'string')
-    if (odd.length) return { ok: false, error: `a check is a command, as a string: ${odd.join(', ')}` }
-    return { checks: updateRun(b.runRoot, b.runId, (info) => ({ ...info, checks: { ...info.checks, ...p.checks }, set: { ...info.set, ...p.checks } })).checks }
-  },
-
-  // Starts a job and returns once its supervisor has started the command. A
-  // repeat after a try that was cut off goes on with the job that try made.
-  // The id goes in the marker before the job file is written, so that a job
-  // file always has its id recorded, and a repeat writes the file of a job
-  // whose id was recorded without one.
-  // A run with foreign units gives every job the OMNI_PART_* variables of
-  // those in repositories of their own (partEnv).
-  'job-start': (b, p, { marker, mark, info }) => missing(p, 'name', 'cmd', 'cwd') || (async () => {
-    if (p.key !== undefined && (typeof p.key !== 'string' || !p.key)) return { ok: false, error: 'the payload key, when given, is a story key' }
-    const cwd = path.resolve(b.root, p.cwd)
-    if (!isDir(cwd)) return { ok: false, error: `the job ${p.name} needs a folder to run in; there is none at ${cwd}` }
-    const dir = jobsDirOf(b.runRoot, b.runId)
-    let id = marker && marker.id
-    if (!id) {
-      id = newJobId(dir, p.key ? `${p.key}-${p.name}` : p.name)
-      mark({ id })
-    }
-    const env = partEnv(b.runRoot, info)
-    if (!fs.existsSync(jobFiles(dir, id).job)) writeJson(jobFiles(dir, id).job, { id, run: b.runId, name: p.name, key: p.key || null, cmd: p.cmd, cwd, limitMs: jobLimitMs(p.limitMinutes), ...(Object.keys(env).length ? { env } : {}) })
-    const files = jobFiles(dir, id)
-    const started = () => !!(readJson(files.job) || {}).started
-    if (!started()) {
-      const supervisor = spawn(process.execPath, [SELF, SUPERVISE, files.job], { cwd: b.root, detached: true, stdio: 'ignore' })
-      let gone = false
-      supervisor.on('exit', () => { gone = true })
-      supervisor.on('error', () => { gone = true })
-      supervisor.unref()
-      for (const until = Date.now() + 10000; !started(); await pause(20)) {
-        if (gone || Date.now() > until) return { ok: false, id, error: `the job ${id} did not start: its supervisor ${gone ? 'ended first' : 'did not start it within 10 s'}`, retry: true }
-      }
-    }
-    // With waitSeconds, the start waits for the job as job-wait does, so that
-    // a job that ends within one wait takes one call.
-    if (typeof p.waitSeconds !== 'number' || !(p.waitSeconds > 0)) return { id, log: files.log }
-    const { done, result } = await waitForJob(b, jobAt(dir, id), p.waitSeconds)
-    return { id, log: files.log, done, ...(done ? { result } : {}) }
-  })(),
-
-  // The job's result once it has ended, without its output: a finding or a
-  // thread quotes the end of its log, which the helper adds when the script
-  // names the job, and an agent reads the log by its path, which job-start
-  // gave. done false after maxSeconds (480 at most) while it runs.
-  'job-wait': (b, p) => missing(p, 'id') || (async () => {
-    const job = /^[\w.-]+$/.test(p.id) ? jobAt(jobsDirOf(b.runRoot, b.runId), p.id) : null
-    if (!job) return { ok: false, error: `no job ${p.id} in run ${b.runId}` }
-    const { done, result } = await waitForJob(b, job, p.maxSeconds)
-    return { id: p.id, done, ...(done ? { result } : {}) }
-  })(),
-
-  // A job-start that threw in the script gave it no id: start, its opId,
-  // finds the job it made in its record, and a start that made none has
-  // nothing to stop.
-  'job-kill': (b, p) => {
-    const dir = jobsDirOf(b.runRoot, b.runId)
-    let id = p.id
-    if (id === undefined && typeof p.start === 'string' && p.start) {
-      id = (recordedOp(b.runRoot, b.runId, 'job-start', p.start) || {}).id
-      if (!id || !jobAt(dir, id)) return { id: id || null, killed: false, done: false }
-    }
-    if (typeof id !== 'string' || !id) return { ok: false, error: 'the payload needs id, or start: the opId of a job-start' }
-    const job = /^[\w.-]+$/.test(id) ? jobAt(dir, id) : null
-    if (!job) return { ok: false, error: `no job ${id} in run ${b.runId}` }
-    // A supervisor looks for a result and starts its job under the job
-    // file's lock: a job not started yet is lost under that lock, so that its
-    // supervisor leaves it, and one started meanwhile is stopped as it runs.
-    const now = job.started ? job : withLock(job.files.job, () => {
-      const fresh = jobAt(dir, id) || job
-      if (!fresh.started && !fs.existsSync(job.files.result)) lose(fresh)
-      return fresh
-    })
-    const killed = !fs.existsSync(job.files.result) && stopJobs([{ run: b.runId, job: now }]).length > 0
-    const result = readJson(job.files.result)
-    return { id, killed, done: !!result, ...(result ? { result } : {}) }
-  },
 
   // The steps of the delivery folder, where a task's work is the next
   // commits on deliver/<slug>.
@@ -2467,9 +2052,8 @@ const STEPS = {
     return { landed: true, base, final, files: files.length }
   })(),
 
-  // Posts the run's report on its thread, from a body file, after stopping
-  // the run's jobs that still run and pushing for the pull request
-  // (pullRequest), and gives the lock up. The marker keeps what the push and
+  // Posts the run's report on its thread, from a body file, after pushing for
+  // the pull request (pullRequest), and gives the lock up. The marker keeps what the push and
   // the pull request gave, so that a repeat does neither again. The report is also
   // kept at .omni/runs/<run>/report.md, which is all there is of it when the
   // post fails: the run ends and gives its lock up all the same, as
@@ -2485,7 +2069,6 @@ const STEPS = {
     if (!p.report || typeof p.report !== 'object' || Array.isArray(p.report)) return { ok: false, error: 'the payload needs report: {outcomes, council}' }
     const others = foreignRepos(b, info)
     try {
-      const stopped = stopJobs(runningJobs(b.runRoot, [b.runId])).map(({ job }) => job.id)
       const body = reportText(b, info, p.report)
       // The pull requests first, so that the report on the Run thread names
       // them; a repeat goes on with what the first try did.
@@ -2511,11 +2094,11 @@ const STEPS = {
         try {
           b.post(info.thread, summary, text)
         } catch (e) {
-          return { ok: false, thread: info.thread || null, posted: false, report, stopped, ...pull, ...prs, error: `the report could not be posted: ${failure(e)}`, retry: retryable(e) }
+          return { ok: false, thread: info.thread || null, posted: false, report, ...pull, ...prs, error: `the report could not be posted: ${failure(e)}`, retry: retryable(e) }
         }
         mark({ posted: true })
       }
-      return { thread: info.thread, posted: true, report, stopped, ...pull, ...prs }
+      return { thread: info.thread, posted: true, report, ...pull, ...prs }
     } finally {
       // Marked first, so that a repeat that finds no lock knows this finish
       // gave it up.
@@ -2527,9 +2110,9 @@ const STEPS = {
 }
 // The steps whose bodies are recorded under their opId, so that a repeat does
 // not write twice. The others only read, or wait: a repeat runs them again.
-const WRITES = new Set(['claim', 'rework', 'release', 'move', 'block', 'unblock', 'finding', 'decision', 'obligations', 'files', 'thread-open', 'question-ask', 'park', 'unblock-pass', 'retry-pass', 'clarity-record', 'checks-set', 'job-start', 'job-kill', 'task-open', 'task-ready', 'work-base', 'work-back', 'work-clean', 'task-land', 'task-shelve', 'tests-land', 'design-export', 'setup-check', 'setup-land', 'repo-open', 'finish'])
+const WRITES = new Set(['claim', 'rework', 'release', 'move', 'block', 'unblock', 'finding', 'decision', 'obligations', 'files', 'thread-open', 'question-ask', 'park', 'unblock-pass', 'retry-pass', 'clarity-record', 'task-open', 'task-ready', 'work-base', 'work-back', 'work-clean', 'task-land', 'task-shelve', 'tests-land', 'design-export', 'setup-check', 'setup-land', 'repo-open', 'finish'])
 
-// ---- start: the lock, reconcile, the deliver branch, the checks ------------
+// ---- start: the lock, reconcile, the deliver branch ------------------------
 // A start repeated by a retried courier comes within minutes of the first.
 // The same op from the same session later is a new run the human started.
 const REPLAY_MS = 5 * 60000
@@ -2614,7 +2197,7 @@ const start = (flags) => {
   }
   body = { ok: true, received, ...body }
   fs.mkdirSync(path.join(runDirOf(root, runId), 'in'), { recursive: true })
-  writeJson(runPathOf(root, runId), { run: runId, track, root, thread: body.thread, started: now.toISOString(), tip: body.tip, base: body.base, checks: body.checks, how: body.how, landed: [], ...(ctx.units ? { slug: slugOf(track), units: ctx.units } : {}) })
+  writeJson(runPathOf(root, runId), { run: runId, track, root, thread: body.thread, started: now.toISOString(), tip: body.tip, base: body.base, how: body.how, landed: [], ...(ctx.units ? { slug: slugOf(track), units: ctx.units } : {}) })
   recordOp(root, runId, 'start', opId, body)
   return body
 }
@@ -2628,8 +2211,8 @@ const startRun = (b, log, setupTask = null, ctx = {}) => {
   if (repo && repo.ok === false) return repo
   // The foreign units, and in each repository of their own what the start
   // repository gets: the lock, the stories folder, and the plan of its
-  // deliver/<slug>, its delivery worktree and its checks. A unit in the run
-  // root's repository shares its branch, delivery worktree and checks.
+  // deliver/<slug> and its delivery worktree. A unit in the run root's
+  // repository shares its branch and delivery worktree.
   const listed = ctx.listed || b.listStories()
   let units
   try {
@@ -2691,12 +2274,6 @@ const startRun = (b, log, setupTask = null, ctx = {}) => {
   // report there.
   const thread = b.omni(['thread', 'create', `Run ${b.runId}`]).trim()
 
-  // The jobs of earlier runs that still run, such as a check in the delivery
-  // worktree: their supervisors are detached, so a workflow that stopped left
-  // them going. This run holds the lock, so those runs are over. Stopped
-  // before the delivery worktree is put in order under them.
-  for (const { run, job } of stopJobs(runningJobs(root, runsIn(root)))) log.push(`Stopped the job ${job.id} of run ${run}, which had ended`)
-
   // The keys of the tasks the run can take in a repository: the branches
   // story/<key> an earlier run kept for them get their base.
   const keysIn = (dir) => units.filter((unit) => real(unit.root) === real(dir)).flatMap((unit) => unit.needs)
@@ -2731,9 +2308,9 @@ const startRun = (b, log, setupTask = null, ctx = {}) => {
     // run has not made yet, and its delivery worktree: dir is that of a
     // repository of the unit's own, else null.
     const shared = !r && !repo
-    return { track: unit.track, part: unit.part, root: unit.root, dir: r ? workOf(board) : null, branch: shared ? null : board.branch, checks: r ? r.plan.checks : repo ? repo.checks : checksOf({}), tip: r ? r.tip : tip, tree: treeOf(unitBoard(b, unit)) }
+    return { track: unit.track, part: unit.part, root: unit.root, dir: r ? workOf(board) : null, branch: shared ? null : board.branch, tip: r ? r.tip : tip, tree: treeOf(unitBoard(b, unit)) }
   })
-  if (units.length) ctx.units = Object.fromEntries(units.map((unit, i) => [unit.track, { part: unit.part, root: unit.root, partDir: unit.partDir, needs: unit.needs, checks: unitBody[i].checks, tip: unitBody[i].tip, base: baseOf(unit.root) }]))
+  if (units.length) ctx.units = Object.fromEntries(units.map((unit, i) => [unit.track, { part: unit.part, root: unit.root, partDir: unit.partDir, needs: unit.needs, tip: unitBody[i].tip, base: baseOf(unit.root) }]))
   const counts = {}
   for (const s of stories) counts[s.status] = (counts[s.status] || 0) + 1
   return {
@@ -2746,7 +2323,6 @@ const startRun = (b, log, setupTask = null, ctx = {}) => {
     tree,
     how,
     rig,
-    checks: repo ? repo.checks : checksOf({}),
     base: baseOf(root),
     setupTask,
     stories: { keys: stories.map((s) => s.key), counts, blocked: stories.filter((s) => s.blocked).length },
@@ -2787,7 +2363,7 @@ const lockRepo = (board, ctx, log) => withLock(lockPathOf(board.root), () => {
   return null
 })
 
-// ---- the repository: the deliver branch, the checks, the delivery worktree -
+// ---- the repository: the deliver branch, the delivery worktree -------------
 // The track's task that sets the project up, by its title in any case,
 // while it is not done or cancelled; else null.
 const setupTaskOf = (stories) => (stories.find((s) => String(s.title || '').trim().toLowerCase() === 'set up the project' && s.status !== 'done' && s.status !== 'cancelled') || {}).key || null
@@ -2797,9 +2373,6 @@ const hasRepo = (dir) => ownTree(dir) && tryRun('git', ['-C', dir, 'rev-parse', 
 // The branch checked out in the root, or null where the root is not itself
 // the top folder of a repository or has a detached HEAD.
 const baseOf = (root) => (ownTree(root) ? (tryRun('git', ['-C', root, 'symbolic-ref', '-q', '--short', 'HEAD']) || '').trim() || null : null)
-// The six checks as omni checks gives them, an empty string for each it
-// lacks, under those checks-set gave the run.
-const checksOf = (fresh, set = {}) => ({ ...Object.fromEntries(CHECKS.map((name) => [name, String((fresh && fresh[name]) || '')])), ...set })
 
 // .omni/, which holds the lock, the runs and the clarity cache, is never
 // committed: added to .git/info/exclude when git does not ignore it.
@@ -2862,8 +2435,8 @@ const dropWorktree = (b, wt) => {
   return true
 }
 // What the repository work needs, checked before anything changes the board
-// or the branch: how deliver/<slug> moves to HEAD, the checks, and what an
-// earlier run left (left). What has landed, refs/omni/landed/<slug>, is what
+// or the branch: how deliver/<slug> moves to HEAD, and what an earlier run
+// left (left). What has landed, refs/omni/landed/<slug>, is what
 // is compared with HEAD, not the branch's tip. A task in progress in the
 // delivery worktree, the one its record names (open), is left alone:
 // nothing moves, and the run takes that task up first.
@@ -2879,18 +2452,6 @@ const repoPlan = (b) => {
   // A branch whose pull request was merged at its tip starts again at HEAD.
   if (move === 'diverged' && mergedAt(b, was)) move = 'restart'
   if (move === 'diverged') return { ok: false, error: diverged(b) }
-  let checks
-  // Not tried again: omni checks reads the project's .omni.toml, so what
-  // fails here is the project's configuration, which a repeat meets again.
-  try {
-    checks = JSON.parse(b.omni(['checks', '--json']))
-  } catch (e) {
-    // A repository without .omni.toml has no checks of the run's own: its
-    // scripts, which the track's Test rig names, are what the agents run.
-    // shortcut: matches the CLI's message, give `omni checks` an exit code of its own when a second caller needs to tell
-    if (!/\.omni\.toml not found/.test(failure(e))) return { ok: false, error: `the checks could not be read: ${failure(e)}`, retry: false }
-    checks = {}
-  }
   // Pruned first: a folder that lost its .git file is still listed until the
   // prune, and would pass for a worktree. git there would work in whatever
   // repository is around the folder, and a clean would hit that one.
@@ -2906,7 +2467,7 @@ const repoPlan = (b) => {
   const going = [left.lane, ...left.scratch, ...left.tasks]
   const elsewhere = worktreesOf(root).find((w) => w.ref === `refs/heads/${b.branch}` && real(w.path) !== real(dir) && !going.some((x) => x && x.path === w.path))
   if (elsewhere) return { ok: false, error: `${b.branch} is checked out in ${elsewhere.path}: the run builds on that branch in ${dir}, and a branch is checked out in one worktree at a time; check another branch out in ${elsewhere.path}, then start again` }
-  return { head, was, move, open, checks: checksOf(checks), left }
+  return { head, was, move, open, left }
 }
 // deliver/<slug> and its delivery worktree, as the plan says, and the landed
 // commit. What a run from before the delivery folder left goes first: the
@@ -3206,9 +2767,6 @@ const flagsOf = (argv) => {
 }
 
 export async function main(argv = process.argv.slice(2)) {
-  // A job's supervisor, which job-start spawns detached: it prints nothing,
-  // and the job's files say what happened.
-  if (argv[0] === SUPERVISE) return supervise(argv[1])
   const flags = flagsOf(argv)
   let body
   try {

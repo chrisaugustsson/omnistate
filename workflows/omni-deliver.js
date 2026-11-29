@@ -1,23 +1,23 @@
 export const meta = {
   name: 'omni-deliver',
   description: 'Delivers a track\'s tasks from the OmniState board: in a setup run, the task "Set up the project" first and alone, straight in the folder; clarity checks with a council in front of every question for the human, which goes on a node of the behaviour tree; the tasks one at a time, in the board\'s order, each carried to its end before the next is taken, in one delivery folder per repository, the worktree <stories dir>/_deliver with deliver/<track slug> checked out, where a task\'s work is the next commits on that branch: implement, review and test there, compare the built screen with the design boards the task links, and land it by moving what has landed, refs/omni/landed/<track slug>, to its head; its write-back to Operations and Tables is done once it has landed, before the next task is taken, and the track\'s regression tests once, at its end; a task that ends without landing has its commits taken off the branch and kept on story/<key>, so that the next is built on landed code only; a task that fails 5 tries (args.tries) is parked for the next run. A run also builds the tasks on other parts\' tracks that its tasks wait on, each in the delivery folder of its part\'s repository, first. The run ends with what landed on deliver/<track slug> pushed and one pull request per repository, opened or updated, whose text is the report, which the Run thread gets too. Every git, omni and gh command runs in the host helper, reached through courier agents',
-  whenToUse: 'Started by the human, never by another skill or workflow. Run it with the Workflow tool, as the workflow omni-deliver with args {track: "<name>"} (optional: storyLimit, force, clarity, tests, tries (5), checks, models, agentTypes, helper; implementers and reviewers are still accepted and have no effect, which the report\'s notes say, since tasks are built one at a time), from a session in the main worktree of a folder linked to the track\'s project (omni link, or OMNI_PROJECT). The run may start in a folder without a git repository when the track has the task "Set up the project": while that task is not done, the run builds it first and alone, straight in the folder, and the other tasks the normal way once it has landed; a folder without a repository and no such task is refused, with the reason. That session needs the stories folder beside the folder, <folder>-stories, among its working directories, and the host helper at ~/.claude/omni/deliver-step.mjs, as make install-agent-tools links it; args.helper names another path. One run per folder: the helper\'s .omni/run.lock refuses a second live run, and force takes over a lock whose run the human knows is dead. args.clarity false skips the clarity phase: no clarity check runs in that run, the tasks go straight to delivery, and the report\'s notes say that clarity was skipped. args.tests says when regression tests are written: end, the default, once for the whole track, at the end of the first run after which no task of the track is open; now, that step at the end of this run, whatever is still open; off, none in this run; task, the mode that wrote them after each task landed, is still accepted and runs as end, which the report\'s notes say. In every mode each task is tried by hand before it lands. args.checks ({fast, stack_up, stack, stack_reset, seed, lint}) sets checks on top of omni checks; every check command runs with OMNI_STORY and OMNI_RUN in its environment. args.models overrides the model of a role (clarity, council, impl, implRetry, review, verify, tests, final, docs, courier, and courierRetry, the model of a courier for every try after a miscopy), and args.agentTypes the agent type of a role: by default each role runs as omni-<role> (omni-impl for implRetry too), an agent type that lists only the tools the role needs, as make install-agent-tools links them into ~/.claude/agents/; a role whose type is not installed runs without it, which the log and the report\'s notes say once per type. Tasks land on deliver/<track slug>, never on the checkout\'s branch, and are built in the delivery folder beside the checkout, which the run never changes; deliver/<track slug> checked out anywhere else stops the start, naming the folder. A task of the track that waits on a task of another part\'s track gets that task built in the same run, in that part\'s repository (its folder linked with omni link <project> --part <part>=<path>), on deliver/<slug of the started track> there, and one pull request per repository; a part with no folder linked stops the start with that command. A question the council does not settle goes on a node of the track\'s behaviour tree, with a recommendation, and blocks only its own task; the run does not wait for the answer, and the next run takes the task up once every question of it is answered, with a new round of tries. A track without a behaviour tree gets a thread for such a question instead. A task that links a design board is built to it, and its verifier compares the built screen with each board: any difference sends the task back and uses a try. A verifier that could not exercise its task for a cause outside the task\'s code, such as a browser session that is gone or a stack that does not serve an API the task needs, says so with blocked and the reason: the task goes back to reviewed with no try used and no finding, the run goes on with the next task, and the report names the task and the reason; a second task blocked so stops testing for the rest of the run. A task is parked after its last failed try (args.tries, 5 by default): back in the backlog, not blocked, its findings open, its commits taken off deliver/<slug> and kept on story/<key>, and no thread; the next run tries it again, with those commits back in the delivery folder, its implementer told to continue from them. A run that died in the middle of a task is resumed by the next run in place: that task is taken first, with what its implementer left in the folder. A run takes a new task only while its agent calls leave room under 900 for it, at 90, and the clarity checks in flight, at 20 each, and stops a task at 960, released with no try used; the next run carries on. An agent that returns nothing is asked again after 30 s and after 2 minutes, with no try used; agents that return nothing for 3 tasks in a row stop new claims. A task whose delivery stops on an error is released; when the same error stops a second task, the run takes no new task. A failed check that fails again on the landed commit, without the task, after stack_reset for a stack check, stops testing in that repository for the rest of the run, and the task goes back to reviewed with no try used. None of this opens a thread: each is a line in the report. A task lands once its verifier has passed. With args.tests end or now, the track\'s regression tests are written once, by one author, in the delivery folder, after every task and clarity check of the run has ended, and land there; tests that do not land, or that find a defect, are dropped, and the report notes why. In a track with an Operations or a Tables doc, a docs agent writes what each landed task changed into them. The run ends, once every clarity check and the track\'s tests have ended, with the journeys check of the tasks it landed and finish, after an error too: finish pushes what has landed on deliver/<slug>, never the commits of a task that did not land, and opens or updates one pull request with gh, into the branch the checkout had checked out, with the report as its text, and merges nothing. Where no pull request can be opened (no branch checked out, no remote, the base branch not on the remote, gh missing or unable to list pull requests there, nothing landed on deliver/<slug> that the base lacks), nothing is pushed and the report\'s second line says why and names the branch. finish then posts the report on the Run thread and gives the lock up.',
+  whenToUse: 'Started by the human, never by another skill or workflow. Run it with the Workflow tool, as the workflow omni-deliver with args {track: "<name>"} (optional: storyLimit, force, clarity, tests, tries (5), models, agentTypes, helper; implementers and reviewers are still accepted and have no effect, which the report\'s notes say, since tasks are built one at a time, and so is checks, since the workflow runs no check command of its own), from a session in the main worktree of a folder linked to the track\'s project (omni link, or OMNI_PROJECT). The run may start in a folder without a git repository when the track has the task "Set up the project": while that task is not done, the run builds it first and alone, straight in the folder, and the other tasks the normal way once it has landed; a folder without a repository and no such task is refused, with the reason. That session needs the stories folder beside the folder, <folder>-stories, among its working directories, and the host helper at ~/.claude/omni/deliver-step.mjs, as make install-agent-tools links it; args.helper names another path. One run per folder: the helper\'s .omni/run.lock refuses a second live run, and force takes over a lock whose run the human knows is dead. args.clarity false skips the clarity phase: no clarity check runs in that run, the tasks go straight to delivery, and the report\'s notes say that clarity was skipped. args.tests says when regression tests are written: end, the default, once for the whole track, at the end of the first run after which no task of the track is open; now, that step at the end of this run, whatever is still open; off, none in this run; task, the mode that wrote them after each task landed, is still accepted and runs as end, which the report\'s notes say. In every mode each task is tried by hand before it lands. args.models overrides the model of a role (clarity, council, impl, implRetry, review, verify, tests, final, docs, courier, and courierRetry, the model of a courier for every try after a miscopy), and args.agentTypes the agent type of a role: by default each role runs as omni-<role> (omni-impl for implRetry too), an agent type that lists only the tools the role needs, as make install-agent-tools links them into ~/.claude/agents/; a role whose type is not installed runs without it, which the log and the report\'s notes say once per type. Tasks land on deliver/<track slug>, never on the checkout\'s branch, and are built in the delivery folder beside the checkout, which the run never changes; deliver/<track slug> checked out anywhere else stops the start, naming the folder. A task of the track that waits on a task of another part\'s track gets that task built in the same run, in that part\'s repository (its folder linked with omni link <project> --part <part>=<path>), on deliver/<slug of the started track> there, and one pull request per repository; a part with no folder linked stops the start with that command. A question the council does not settle goes on a node of the track\'s behaviour tree, with a recommendation, and blocks only its own task; the run does not wait for the answer, and the next run takes the task up once every question of it is answered, with a new round of tries. A track without a behaviour tree gets a thread for such a question instead. A task that links a design board is built to it, and its verifier compares the built screen with each board: any difference sends the task back and uses a try. A verifier that could not exercise its task for a cause outside the task\'s code, such as a browser session that is gone or a stack that does not serve an API the task needs, says so with blocked and the reason: the task goes back to reviewed with no try used and no finding, the run goes on with the next task, and the report names the task and the reason; a second task blocked so stops testing for the rest of the run. A task is parked after its last failed try (args.tries, 5 by default): back in the backlog, not blocked, its findings open, its commits taken off deliver/<slug> and kept on story/<key>, and no thread; the next run tries it again, with those commits back in the delivery folder, its implementer told to continue from them. A run that died in the middle of a task is resumed by the next run in place: that task is taken first, with what its implementer left in the folder. A run takes a new task only while its agent calls leave room under 900 for it, at 90, and the clarity checks in flight, at 20 each, and stops a task at 960, released with no try used; the next run carries on. An agent that returns nothing is asked again after 30 s and after 2 minutes, with no try used; agents that return nothing for 3 tasks in a row stop new claims. A task whose delivery stops on an error is released; when the same error stops a second task, the run takes no new task. None of this opens a thread: each is a line in the report. A task lands once its verifier has passed: the verifier runs the code\'s checks (lint, typecheck, the tests) itself, as the track\'s Test rig lists them, or the project\'s Setup doc or its own files in a run without a rig, and returns each with how it ended; a check that failed sends the task back and uses a try, and a verifier that returns no check lands nothing: its task is released with no try used. With args.tests end or now, the track\'s regression tests are written once, by one author, in the delivery folder, after every task and clarity check of the run has ended, and land there; tests that do not land, or that find a defect, are dropped, and the report notes why. In a track with an Operations or a Tables doc, a docs agent writes what each landed task changed into them. The run ends, once every clarity check and the track\'s tests have ended, with the journeys check of the tasks it landed and finish, after an error too: finish pushes what has landed on deliver/<slug>, never the commits of a task that did not land, and opens or updates one pull request with gh, into the branch the checkout had checked out, with the report as its text, and merges nothing. Where no pull request can be opened (no branch checked out, no remote, the base branch not on the remote, gh missing or unable to list pull requests there, nothing landed on deliver/<slug> that the base lacks), nothing is pushed and the report\'s second line says why and names the branch. finish then posts the report on the Run thread and gives the lock up.',
   phases: [
-    { title: 'Start', detail: 'the helper takes the lock, opens the Run thread, reconciles claims, sets deliver/<slug> and its delivery worktree <stories dir>/_deliver, the branch at HEAD again when its pull request was merged at what had landed, and reads the checks; a task that a run that died left in progress in the folder is left as it is, for the run to take up first; the first start after a run from before the delivery folder makes that run\'s lane worktree the delivery folder and clears what else it left; where the project sets stack_down, it then runs once; in a setup run the start does nothing with git, which repo-open does once the setup task has landed' },
+    { title: 'Start', detail: 'the helper takes the lock, opens the Run thread, reconciles claims, sets deliver/<slug> and its delivery worktree <stories dir>/_deliver, the branch at HEAD again when its pull request was merged at what had landed; a task that a run that died left in progress in the folder is left as it is, for the run to take up first; the first start after a run from before the delivery folder makes that run\'s lane worktree the delivery folder and clears what else it left; in a setup run the start does nothing with git, which repo-open does once the setup task has landed' },
     { title: 'Unblock', detail: 'a blocked task whose questions on the behaviour tree are all answered, and whose threads all have a conclusion, gets each answer as a decision, its open findings resolved, and is unblocked, with a new round of tries; then retry-pass takes up each task parked after its last try: its open findings are resolved, and its tries count from 0' },
-    { title: 'Setup', detail: 'in a setup run, the task "Set up the project" runs first and alone, straight in the folder, with no delivery folder: one implementer, setup-check, the fast command as a job there and one verifier, then setup-land and repo-open, which creates deliver/<slug> and the delivery folder; no other task is claimed and no clarity check starts before it has landed, and a setup that does not land ends the run' },
+    { title: 'Setup', detail: 'in a setup run, the task "Set up the project" runs first and alone, straight in the folder, with no delivery folder: one implementer, setup-check and one verifier, which runs the code\'s checks there itself, then setup-land and repo-open, which creates deliver/<slug> and the delivery folder; no other task is claimed and no clarity check starts before it has landed, and a setup that does not land ends the run' },
     { title: 'Clarity', detail: 'none with args.clarity false, which the report\'s notes say; else beside the delivery, which takes the tasks in the board\'s order and waits for the check of the next one, not for the checks of those after it: one check per backlog task whose text, criteria, linked nodes or decisions changed, leaving out what the run itself writes, the links to the track\'s Operations and Tables docs and the decisions by agent, so that a human\'s decision starts a check and the run\'s own writes do not: a criterion that names a test becomes a test obligation, and one that asks for the write-back to Operations and Tables a write-back obligation, and once a task is checked its obligations come from these decisions alone; a minor gap takes its recommendation, the 3 blocking gaps of most impact go to the council and the rest take their recommendation, deferred by the cap; the council settles a question when all three members pick the same option and one quotes its source, or all three call the gap minor, or two pick the same option and one of the two quotes its source, a decision that then says 2 of 3 and names the pick of the third; what it cannot settle becomes a question on a node of the behaviour tree, with a recommendation, that blocks the task (a thread, in a track without a tree)' },
-    { title: 'Deliver', detail: 'one task at a time, in the board\'s order, carried to its end, done, parked, waiting on a question or failed, before the board is listed for the next, a task an earlier run left open in the delivery folder first: claim and task-open, which starts the task in the delivery folder on the landed commit, its base, or brings back the commits an earlier run kept on story/<key>; the implementer, on deliver/<slug> there (on implRetry from try 2, reading every finding by try from the board, as every agent reads its task itself, and building to the design boards the task links), then stack_down where the project sets one, task-ready and the files; then its review of the diff since the base, with a verdict per criterion and every defect, from which the script decides, never judging a test obligation or the write-back; a failed review, or a failure in the test turn, sends the task back for the next try, moved to the backlog and claimed in one step, in the same folder, on top of what it built; uncommitted changes, another branch, a landed commit amended or reset away and no commit at all use a try too; after its last failed try the task is parked: in the backlog, not blocked, its findings open, no thread; every task that ends without landing is shelved: its commits go to story/<key> and the folder back to the landed commit, and kept commits that conflict with what landed since are a finding that uses no try; a question goes to the council first, and one it does not settle goes on a node of the behaviour tree and blocks only its own task' },
-    { title: 'Test', detail: 'a reviewed task\'s test turn, in the delivery folder: task-ready gives the head to judge; fast, stack_up and stack run there as jobs, the run\'s first stack_up after stack_reset, for what a stopped run left on the stack, and a failed one runs again on the landed commit, without the task, after stack_reset for a stack check, where failing too stops testing in that repository and passing uses a try; a verifier runs every criterion but the test obligations and the write-back, and compares the built screen with each design board the task links, the images design-export wrote once per run beside the boards\' tags: a part missing or extra, another order or place, other text, a missing state, a colour or a type style that is not the board\'s, but not size or position; any criterion not met or difference from a board is a finding and uses a try, but a verifier that returns blocked, for it could not open or exercise the screen or the API the criteria need for a cause outside the task\'s diff, judges nothing: the task goes back to reviewed with no try used and no finding, the run goes on, the report\'s notes name the task and the reason, and a second task blocked so stops testing for the rest of the run; work-back and work-clean throw away what a check or the verifier left or committed, and task-land moves what has landed to the head that was judged and makes the task done, after which a docs agent writes the task\'s changes into Operations and Tables, before the next task is taken; after a failure the stack, when it holds the task\'s build, is reset with stack_reset; a turn whose stack_up ran, or on a track with a test rig, ends with stack_down, where the project sets one, however it ended, so nothing runs between two tasks' },
-    { title: 'Tests', detail: 'with args.tests end, the default: none per task; once the run has ended its tasks and clarity checks and tests-due finds no task of the track open (with now, whatever is open) and something landed since the track\'s tests last landed, one author writes them for the whole track in the delivery folder, on the branch at the landed commit, and commits there; work-clean, its check as a job, work-clean and tests-land, which moves what has landed to them and records where they are up to; a red check or a refused landing gets the author once more, and a second failure, a defect, a question or an author that is blocked or returns nothing drops them, with a note, their commits taken off the branch; in a run across parts, once in each of its repositories, by an author of its own in that repository\'s delivery folder, for what landed there; with off, none' },
-    { title: 'Report', detail: 'once every clarity check has ended, the journeys check of the tasks landed, in the delivery folder at the landed commit, which runs no check and is told the run\'s last one; then finish pushes what has landed on deliver/<slug> and opens or updates one pull request with gh into the branch the checkout had checked out, with the report as its text, merging nothing, or says in the report\'s second line why there is none; posts the report, with the pull request\'s address, on the Run thread: the tasks built, waiting on a question, failed (parked after their last try, with the last try\'s findings), waiting for another task and not started, the boards not compared, the pending human checks, the council\'s counts, with how many it settled by a majority of 2, the notes, the journeys and the timings; and gives the lock up' },
+    { title: 'Deliver', detail: 'one task at a time, in the board\'s order, carried to its end, done, parked, waiting on a question or failed, before the board is listed for the next, a task an earlier run left open in the delivery folder first: claim and task-open, which starts the task in the delivery folder on the landed commit, its base, or brings back the commits an earlier run kept on story/<key>; the implementer, on deliver/<slug> there (on implRetry from try 2, reading every finding by try from the board, as every agent reads its task itself, and building to the design boards the task links), then task-ready and the files; then its review of the diff since the base, with a verdict per criterion and every defect, from which the script decides, never judging a test obligation or the write-back; a failed review, or a failure in the test turn, sends the task back for the next try, moved to the backlog and claimed in one step, in the same folder, on top of what it built; uncommitted changes, another branch, a landed commit amended or reset away and no commit at all use a try too; after its last failed try the task is parked: in the backlog, not blocked, its findings open, no thread; every task that ends without landing is shelved: its commits go to story/<key> and the folder back to the landed commit, and kept commits that conflict with what landed since are a finding that uses no try; a question goes to the council first, and one it does not settle goes on a node of the behaviour tree and blocks only its own task' },
+    { title: 'Test', detail: 'a reviewed task\'s test turn, in the delivery folder: task-ready gives the head to judge; a verifier runs the code\'s checks (lint, typecheck, the tests) there itself, as the track\'s Test rig lists them, or the project\'s Setup doc or its own files in a run without a rig, and returns each with how it ended; it runs every criterion but the test obligations and the write-back, and compares the built screen with each design board the task links, every layer of each board in the one turn, the images design-export wrote once per run beside the boards\' tags: a part missing or extra, another order or place, other text, a missing state, a colour or a type style that is not the board\'s, but not size or position; every check that failed, criterion not met and difference from a board is a finding, and together they use one try; a verifier that returns no check lands nothing, and its task is released with no try used; a verifier that returns blocked, for it could not open or exercise the screen or the API the criteria need for a cause outside the task\'s diff, judges nothing: the task goes back to reviewed with no try used and no finding, the run goes on, the report\'s notes name the task and the reason, and a second task blocked so stops testing for the rest of the run; work-back and work-clean throw away what the verifier left or committed, and task-land moves what has landed to the head that was judged and makes the task done, after which a docs agent writes the task\'s changes into Operations and Tables, before the next task is taken' },
+    { title: 'Tests', detail: 'with args.tests end, the default: none per task; once the run has ended its tasks and clarity checks and tests-due finds no task of the track open (with now, whatever is open) and something landed since the track\'s tests last landed, one author writes them for the whole track in the delivery folder, on the branch at the landed commit, commits there, runs their check itself and returns how it ended; work-clean and tests-land, which moves what has landed to them and records where they are up to; a red check or a refused landing gets the author once more, and a second failure, a defect, a question or an author that is blocked or returns nothing drops them, with a note, their commits taken off the branch; in a run across parts, once in each of its repositories, by an author of its own in that repository\'s delivery folder, for what landed there; with off, none' },
+    { title: 'Report', detail: 'once every clarity check has ended, the journeys check of the tasks landed, in the delivery folder at the landed commit, which runs the code\'s checks itself and says how each ended, or that it ran none; then finish pushes what has landed on deliver/<slug> and opens or updates one pull request with gh into the branch the checkout had checked out, with the report as its text, merging nothing, or says in the report\'s second line why there is none; posts the report, with the pull request\'s address, on the Run thread: the tasks built, waiting on a question, failed (parked after their last try, with the last try\'s findings), waiting for another task and not started, the boards not compared, the pending human checks, the council\'s counts, with how many it settled by a majority of 2, the notes, the journeys and the timings; and gives the lock up' },
   ],
 }
 
 // omni-deliver as a native workflow (tasks/omni-deliver-native-design.md).
 // The script holds the flow: which story goes where, attempts and retries,
 // the council, the test turn and the report.
-// It has no files, no processes and no clock, so every git, omni and check
+// It has no files, no processes and no clock, so every git, omni and gh
 // command runs in the host helper, workflows/deliver-step.mjs, which a
 // courier agent runs for each step, or for a batch of steps that always
 // follow each other. No agent writes to the board itself, and
@@ -33,7 +33,7 @@ if (typeof A.track !== 'string' || !A.track.trim()) throw new Error('Pass the tr
 // run here: read on, a misspelled storyLimit would build the whole track,
 // tries "3" would give 5, and tests false would still write tests. An option
 // left out, or undefined, takes its default. tests task still runs, as end,
-// and implementers and reviewers take any value: they have no effect.
+// and implementers, reviewers and checks take any value: they have no effect.
 const whole = [(v) => Number.isInteger(v) && v > 0, 'a whole number above 0']
 const yesNo = [(v) => v === true || v === false, 'true or false']
 const object = [(v) => !!v && typeof v === 'object' && !Array.isArray(v), 'an object']
@@ -44,12 +44,12 @@ const OPTIONS = {
   clarity: yesNo,
   tests: [(v) => ['end', 'now', 'off', 'task'].includes(v), 'end, now, off or task'],
   tries: whole,
-  checks: object,
   models: object,
   agentTypes: object,
   helper: [(v) => typeof v === 'string', 'a string'],
   implementers: null,
   reviewers: null,
+  checks: null,
 }
 for (const [name, value] of Object.entries(A)) {
   if (!Object.keys(OPTIONS).includes(name)) throw new Error(`args has no option ${name}: the options are ${Object.keys(OPTIONS).join(', ')}`)
@@ -94,11 +94,12 @@ const QUESTIONS_PER_ATTEMPT = 3
 // The runtime stops a workflow at 1000 agent calls, couriers included. One
 // story used 89, through three failed test turns, when every step
 // had a courier of its own; with the steps that follow each other in one
-// call, such a story makes about 50, and a clean one 10 couriers. A story is
-// claimed, and a clarity check started, only while the calls made and those
-// set aside for it and for the clarity checks in flight leave room
-// under AGENT_CAP; the next run carries on. Work that reaches HARD_CAP all the same stops there: its story
-// is released with no attempt used.
+// call and no check a job, such a story makes about 40, and a clean one 7
+// couriers. A story is claimed, and a clarity check started, only while the
+// calls made and those set aside for it and for the clarity checks in flight
+// leave room under AGENT_CAP; the next run carries on. Work that reaches
+// HARD_CAP all the same stops there: its story is released with no attempt
+// used.
 const AGENT_CAP = 900
 const HARD_CAP = 960
 const STORY_CALLS = 90
@@ -108,8 +109,6 @@ const COURIER_RETRIES = 3
 // A review that leaves a criterion without a verdict is asked again this
 // many times.
 const REVIEW_RETRIES = 2
-// The seconds one courier waits for a job, within its Bash call.
-const JOB_WAIT = 480
 // An agent that returns nothing is asked again after each of these waits, in
 // seconds, with no attempt used. Agents that return nothing for this many
 // stories in a row stop the run taking stories.
@@ -127,6 +126,9 @@ const notes = []
 // args.implementers and args.reviewers set how many stories were built at
 // once, when several were: a run that passes one is told it does nothing.
 if (A.implementers !== undefined || A.reviewers !== undefined) notes.push('Tasks are built one at a time: args.implementers and args.reviewers have no effect.')
+// args.checks set the commands the workflow ran as its checks, when it ran
+// them: a run that passes it is told it does nothing.
+if (A.checks !== undefined) notes.push('The workflow runs no check command of its own: args.checks has no effect. Each task\'s verifier runs the code\'s checks itself.')
 // args.tests task had an author write each task's tests once it had landed:
 // a run that passes it runs as end, and is told so.
 if (A.tests === 'task') notes.push('The per-task mode of args.tests is gone: the track\'s regression tests are written once, at its end, as with args.tests end.')
@@ -277,16 +279,16 @@ const learn = (body) => {
   return body
 }
 // A story's unit: a task of another track in a repository of its own builds
-// there, in that repository's delivery folder (dir), on its delivery branch,
-// with its checks; one of another track in the start repository shares the
-// start's folder, branch and checks, under its own track; any other is the
-// start track's. tree: whether the story's own track has a behaviour tree,
-// which another part's track often lacks where the start track has one.
+// there, in that repository's delivery folder (dir), on its delivery branch;
+// one of another track in the start repository shares the start's folder and
+// branch, under its own track; any other is the start track's. tree: whether
+// the story's own track has a behaviour tree, which another part's track
+// often lacks where the start track has one.
 const unitOf = (key) => {
   const t = key ? trackOf.get(key) : undefined
   const u = t ? units.find((x) => x.track === t) : undefined
-  if (u && u.dir) return { track: t, root: u.root, dir: u.dir, branch: u.branch, checks: u.checks, tree: u.tree === true }
-  return { track: t || track, root, dir: workDir, branch, checks, rig: rigDoc, tree: u ? u.tree === true : tree }
+  if (u && u.dir) return { track: t, root: u.root, dir: u.dir, branch: u.branch, tree: u.tree === true }
+  return { track: t || track, root, dir: workDir, branch, rig: rigDoc, tree: u ? u.tree === true : tree }
 }
 // The repositories of the run: the start's, then each other part's own, once.
 const repos = () => [unitOf(null), ...units.filter((x, i) => x.dir && units.findIndex((y) => y.root === x.root) === i)]
@@ -545,8 +547,7 @@ const tracked = (fields, key) => {
   const t = key ? trackOf.get(key) : undefined
   return t && fields.track === undefined ? { ...fields, track: t } : fields
 }
-// One host step. opId: the one the caller took for the step already, as
-// job() does.
+// One host step.
 const step = (name, fields = {}, { label = name, key = fields.key, past = false, opId = opIdOf(key ? `${label}-${key}` : label), phase } = {}) =>
   send(name, key ? `courier:${name}:${key}` : `courier:${name}`, opId, (id, sent) => ({ opId: id, ...sent }), tracked(fields, fields.key || key), past, phase)
 // Several host steps in one courier call, for steps that always follow each
@@ -556,11 +557,11 @@ const step = (name, fields = {}, { label = name, key = fields.key, past = false,
 // carries on after those that were applied. Gives their bodies, in order. One
 // step goes as itself, and none makes no call. The courier is named after
 // the steps, a row of the same one once.
-const steps = async (list, { key, past = false, opId, phase } = {}) => {
+const steps = async (list, { key, past = false, phase } = {}) => {
   if (!list.length) return []
-  if (list.length === 1) return [await step(list[0][0], list[0][1], { key, past, phase, ...(opId ? { opId } : {}) })]
+  if (list.length === 1) return [await step(list[0][0], list[0][1], { key, past, phase })]
   const names = list.map(([name]) => name).filter((name, i, all) => name !== all[i - 1]).join('+')
-  const batch = await send('batch', key ? `courier:${names}:${key}` : `courier:${names}`, opId || opIdOf(key ? `${names}-${key}` : names), (id, sent) => ({ opId: id, steps: sent }), list.map(([name, fields = {}]) => ({ name, fields: tracked(fields, fields.key || key) })), past, phase)
+  const batch = await send('batch', key ? `courier:${names}:${key}` : `courier:${names}`, opIdOf(key ? `${names}-${key}` : names), (id, sent) => ({ opId: id, steps: sent }), list.map(([name, fields = {}]) => ({ name, fields: tracked(fields, fields.key || key) })), past, phase)
   return batch.results
 }
 
@@ -828,8 +829,8 @@ ${CONVENTIONS}
 - Implement only this story. No unrelated cleanup, no groundwork for later stories.
 - Commit a feat: commit, then fix: commits for later corrections. Commit the story's production files.
 - Write NO tests: no new test, test file, test helper, fixture or snapshot. A test author writes the story's tests from the story, once a verifier has confirmed that it works and it has landed; a criterion that is a test obligation is theirs. The one exception: an existing test that asserts the behaviour this story changes may be updated to the story's decision; name it in decisions.
-- Before you finish, run the typecheck of each package you changed${u.checks.lint ? ` and the lint check, \`${u.checks.lint}\`` : ''}, and fix what they report, also in an existing test your change no longer compiles against: the workflow's checks fail a story on them, and a failure there costs a try. Beyond that, run the narrowest existing check that proves your change, such as one crate's existing tests. Do not run the full check command: the workflow runs it, in this folder, after the review.
-- You may start the app from the delivery folder to look at what you built, since no other story is being built or tested at the same time. Start it with ${u.rig ? `the commands the track's test rig gives: read it with \`${omniAs('impl', ctx.key)} doc read ${u.rig}\`` : u.checks.stack_up ? `\`${u.checks.stack_up}\`, as the workflow does${u.checks.stack_down ? `, and stop it with \`${u.checks.stack_down}\`` : ''}` : setupDoc ? 'the commands the project\'s Setup doc gives' : 'the commands the project\'s own files give, such as its build files'}. When the story builds or changes a screen, open that screen, in a headless browser when the machine has one, and compare it with the design boards before you return ready. Stop everything you started before you return, and confirm that nothing you started is left running. Do not run the stack tests${u.checks.stack ? ` (\`${u.checks.stack}\`)` : ''} or the full check command: the workflow runs them on the story after the review.
+- Before you finish, run the typecheck of each package you changed, and its lint where it has one, and fix what they report, also in an existing test your change no longer compiles against: the story's verifier runs the code's checks, and a failure there costs a try. Beyond that, run the narrowest existing check that proves your change, such as one crate's existing tests. Do not run the full checks: the verifier runs them, in this folder, after the review.
+- You may start the app from the delivery folder to look at what you built, since no other story is being built or tested at the same time. Start it with ${u.rig ? `the commands the track's test rig gives: read it with \`${omniAs('impl', ctx.key)} doc read ${u.rig}\`` : setupDoc ? 'the commands the project\'s Setup doc gives' : 'the commands the project\'s own files give, such as its build files'}. When the story builds or changes a screen, open that screen, in a headless browser when the machine has one, and compare it with the design boards before you return ready. Stop everything you started before you return, and confirm that nothing you started is left running. Do not run the stack tests or the full checks: the story's verifier runs the code's checks after the review.
 - If the story needs a product decision the spec does not make and the story cannot avoid, STOP: status needs_decision with question, options and recommendation. Never guess a product rule. Ordinary technical choices are yours.
 - If you genuinely cannot continue, status blocked with the reason in summary.
 - Return decisions for every non-obvious technical choice.${setupLine('impl', ctx.key)}
@@ -915,8 +916,21 @@ Return raw structured data only.`
 // what they leave or commit there is thrown away before the task lands.
 const VERIFY_SCHEMA = {
   type: 'object',
-  required: ['criteria'],
+  required: ['criteria', 'checks'],
   properties: {
+    checks: {
+      type: 'array',
+      description: 'One entry per command that checks the code (lint, typecheck, the tests), each run to its end',
+      items: {
+        type: 'object',
+        required: ['command', 'ok', 'evidence'],
+        properties: {
+          command: { type: 'string', description: 'The command, as you ran it' },
+          ok: { type: 'boolean', description: 'true only when the command passed' },
+          evidence: { type: 'string', description: 'Its summary line when it passed; the failing lines when it did not' },
+        },
+      },
+    },
     criteria: {
       type: 'array',
       description: 'One entry per acceptance criterion in the story, by its number counting from 0',
@@ -964,7 +978,7 @@ const VERIFY_SCHEMA = {
 const BLOCKED = {
   type: 'object',
   required: ['reason'],
-  description: 'Only when you could not exercise the story at all for a cause outside its diff, such as a browser session that is gone or a stack that does not serve an API the criteria need; never for a defect of the story. Leave it out otherwise',
+  description: 'Only when you could not exercise the story at all, or run a check of the code, for a cause outside its diff, such as a browser session that is gone, a stack that does not serve an API the criteria need or a database that is down; never for a defect of the story. Leave it out otherwise',
   properties: {
     reason: { type: 'string', description: 'What you tried, what you saw, and why its cause is outside the story\'s diff' },
   },
@@ -984,33 +998,46 @@ The story links ${plural(ctx.boards.length, 'board', 'boards')} of the track's d
 ${boardLines(ctx, 'verify')}
 ${design && !design.failed ? boardImages(design) : 'The design could not be exported in this run, so there is no image of a board: compare each one from its tags.'} A value such as $color.brand in the tags is a token of the design system: \`${omniAs('verify', ctx.key)} tokens export\` prints the values of the tokens.
 
-Open the built screen in ${unitOf(ctx.key).dir}, in each state the boards show, and compare it with each board. A difference is a part missing (missing_part) or extra (extra_part), parts in another order or place (order_or_place), other text (text), a state the boards show missing (missing_state), or a colour (colour) or type style (type_style) that is not the board's. Small differences in size and position are fine: they are no difference. Compare what the story builds or changes, and only that: the app's frame around it as your session happens to show it (the navigation sidebar expanded or collapsed, the header, a panel the member opens and closes, such as a side panel left closed) is no difference, and neither is the focus ring or the hover style of the element that has the focus or the pointer while you look, where the board draws it at rest. Put such a part in the state the board shows when you can, and compare the rest. Return in boards one entry per board, by its board ID: compared true once you compared it, with every difference by its kind and what differs; compared false, with the reason, when you could not compare it.
+Open the built screen in ${unitOf(ctx.key).dir}, in each state the boards show, and compare it with each board. A difference is a part missing (missing_part) or extra (extra_part), parts in another order or place (order_or_place), other text (text), a state the boards show missing (missing_state), or a colour (colour) or type style (type_style) that is not the board's. Small differences in size and position are fine: they are no difference. Compare what the story builds or changes, and only that: the app's frame around it as your session happens to show it (the navigation sidebar expanded or collapsed, the header, a panel the member opens and closes, such as a side panel left closed) is no difference, and neither is the focus ring or the hover style of the element that has the focus or the pointer while you look, where the board draws it at rest. Put such a part in the state the board shows when you can, and compare the rest.
+
+Go through each board whole before you return. Its tags list every layer of the part the story builds: for each one (a title, a tab, a heading, a row, a button, a line of text) take its text, its colour and its type style (family, size, weight) from the tags, and hold them against the built element in the browser, by its text and its computed style. A difference you have found is no reason to stop: the story is sent back once for all of them, and each one you leave out costs it another whole attempt. You are done with a board when every layer of that part has been held against the built screen. Return in boards one entry per board, by its board ID: compared true once you compared it so, with every difference by its kind and what differs; compared false, with the reason, when you could not compare it.
 ` : '')
 // A track with a test rig: the verifier starts what the story needs as the rig
 // says and stops it again, so nothing runs between two stories.
 const rigLine = (ctx, u) => `The track has a test rig: read it with \`${omniAs('verify', ctx.key)} doc read ${u.rig}\`. It says which parts each probe needs running, the repository's script that starts each one, how a session is signed in, and how each one is stopped. Start what the probes of this story's nodes need, in ${u.dir}, and nothing more; where a probe needs a signed-in session, start your browser from the stored session the rig names. Stop everything you started before you return, and confirm that nothing you started is left running.`
-// A run without a stack_up check: the verifier starts the app itself, with
+// A track without a test rig: the verifier starts the app itself, with
 // the start command the Setup doc gives, else the Project spec or the
 // project's own files, and stops it again.
-const startApp = (ctx) => `This run has no stack command. To run what the story needs running, start the app in ${unitOf(ctx.key).dir} yourself, with the start command ${setupDoc ? `the project's Setup doc gives (\`${omniAs('verify', ctx.key)} doc read ${setupDoc}\`); where it gives none, take it from` : 'from'} the project's Spec doc (\`${omniAs('verify', ctx.key)} doc list --global\` lists it) or the project's own files, such as its README or its build files.${ctx.boards && ctx.boards.length ? ' When you find no start command, return compared false for each board, with that reason.' : ' When you find no start command, say so in the evidence of each criterion that needs the app running.'} Stop the app before you return, and confirm that nothing you started is left running.`
+const startApp = (ctx) => `The track has no test rig. To run what the story needs running, start the app in ${unitOf(ctx.key).dir} yourself, with the start command ${setupDoc ? `the project's Setup doc gives (\`${omniAs('verify', ctx.key)} doc read ${setupDoc}\`); where it gives none, take it from` : 'from'} the project's Spec doc (\`${omniAs('verify', ctx.key)} doc list --global\` lists it) or the project's own files, such as its README or its build files.${ctx.boards && ctx.boards.length ? ' When you find no start command, return compared false for each board, with that reason.' : ' When you find no start command, say so in the evidence of each criterion that needs the app running.'} Stop the app before you return, and confirm that nothing you started is left running.`
 // The parts of the run built in repositories of their own, for the verifier
-// of a story of the start repository: the stack its checks started runs
-// their landed code from each one's delivery folder, which is at its landed
-// commit while a task of another repository runs, and which the helper gives
-// every check as OMNI_PART_<PART>_ROOT and OMNI_PART_<PART>_DIR, so that a
-// stack_up can run it. None, for a story in such a repository itself, and in
-// a run of one track.
-const partVar = (part) => `OMNI_PART_${String(part).toUpperCase().replace(/[^A-Z0-9]/g, '_')}`
+// of a story of the start repository: the landed code of each is in its
+// delivery folder, which is at its landed commit while a task of another
+// repository runs. None, for a story in such a repository itself, and in a
+// run of one track.
 const partsLine = (u) => {
   const others = u.root === root ? units.filter((x) => x.dir) : []
   if (!others.length) return ''
-  return `\n\nThe run builds this story's slice across parts: ${others.map((x) => `the part ${x.part}, on the track "${x.track}", is landed in ${x.dir}, the delivery folder of its repository`).join('; ')}. Every check command gets ${others.map((x) => `\`${partVar(x.part)}_ROOT\` (that folder) and \`${partVar(x.part)}_DIR\` (the part's folder in it)`).join(', ')} in its environment, so the stack it started runs that landed code: exercise the story against it, and change nothing there.`
+  return `\n\nThe run builds this story's slice across parts: ${others.map((x) => `the part ${x.part}, on the track "${x.track}", is landed in ${x.dir}, the delivery folder of its repository`).join('; ')}. Where the story needs such a part running, run its landed code from that folder: exercise the story against it, and change nothing there.`
 }
+// The verifier runs the code's checks itself: the workflow runs no command of
+// its own. Where the commands are: the track's Test rig, which lists them
+// under The code's checks, or, in a run without a rig, the project's Setup
+// doc or its own files.
+const checksSource = (role, key, rig) => (rig
+  ? `as the track's Test rig lists them under \`The code's checks\` (\`${omniAs(role, key)} doc read ${rig}\`)`
+  : `as ${setupDoc ? `the project's Setup doc gives them (\`${omniAs(role, key)} doc read ${setupDoc}\`), or, where it gives none, ` : ''}the project's own files give them, such as its README or its build files`)
+const runChecks = (source) => `Run the commands that check the code with nothing running (lint, typecheck, the tests), ${source}. Run each to its end: start a long one in the background and wait for it, since a Bash call stops after 10 minutes.`
+const CHECKS_RESULT = 'Return each in checks as {command, ok, evidence}: the command as you ran it, ok true only when it passed, and as evidence its summary line when it passed, or the failing lines when it did not.'
+const checksSection = (ctx, u) => `## The code's checks
+${runChecks(checksSource('verify', ctx.key, u.rig))} ${CHECKS_RESULT} A check that failed sends the story back, as a criterion not met does. A check that cannot run for a cause outside the story's code, such as a database that is down, is no failed check: return blocked, with the reason.
+`
 // base: the commit the task started from, as task-open gave it.
 const verifyPrompt = (ctx, base, file, design, u = unitOf(ctx.key)) => `You check ONE story of the track "${u.track}" by running it. ${READ_ONLY}
 
 ## Where
-The delivery folder ${u.dir} holds the story on the branch ${u.branch}, its commits after ${base}, its base, the last commit that landed, and the story's checks passed there${u.checks.stack_up && !u.rig ? `; the stack is up, as \`${u.checks.stack_up}\` started it from there. Exercise the story against that stack, not another copy on the machine` : ''}. Work only there: cd into it first, and run every command there. ${stay(u.branch)}${u.rig ? `\n\n${rigLine(ctx, u)}` : u.checks.stack_up ? '' : `\n\n${startApp(ctx)}`}${partsLine(u)}
+The delivery folder ${u.dir} holds the story on the branch ${u.branch}, its commits after ${base}, its base, the last commit that landed. Work only there: cd into it first, and run every command there. ${stay(u.branch)}
+
+${u.rig ? rigLine(ctx, u) : startApp(ctx)}${partsLine(u)}
 
 ${storySection(ctx, 'verify', { decisions: 'They are settled: judge against them as if the spec said so.' })}
 
@@ -1019,16 +1046,17 @@ ${BOARD}
 ## Rules
 - Exercise EVERY criterion by running the behaviour in ${u.dir}: call the endpoint, run the command, and for a criterion about a page, open the page: use a browser tool if one is available. Reading code is not a check.
 - A criterion named below as a test obligation is the test author's: skip it, with ok true and the evidence "a test obligation".
-${writeBackOf(ctx).length ? '- A criterion named below as the write-back comes after landing: skip it, with ok true and the evidence "the write-back".\n' : ''}- The stack has no users until the seed runs${u.checks.seed ? `. For a credential, run the seed command as \`OMNI_STORY=${ctx.key} OMNI_RUN=${runId} sh -c ${quote(u.checks.seed)}\` in ${u.dir}: it prints what to sign in with` : ', and this run has no seed command'}. Never write into the stack's database yourself.
-${laneChecks(u).length ? `- The workflow ran its checks on this exact tree just before you, and they passed: ${laneChecks(u).map((n) => `\`${u.checks[n]}\``).join(', ')}. Never run them, an install or a build again. A criterion that says such a check passes is ok true, with the evidence "the workflow's check passed".\n` : ''}${u.checks.lint ? `- A criterion about lint is checked by running \`${u.checks.lint}\`.\n` : ''}- A criterion with human_check true: exercise what you can; ok is true unless what you ran contradicts it. A human confirms it later.
+${writeBackOf(ctx).length ? '- A criterion named below as the write-back comes after landing: skip it, with ok true and the evidence "the write-back".\n' : ''}- The stack has no users until a seed runs: for a credential, run the project's seed command, which ${u.rig ? 'the test rig gives' : 'its Setup doc or its own files give'}. Never write into the stack's database yourself.
+- A criterion with human_check true: exercise what you can; ok is true unless what you ran contradicts it. A human confirms it later.
 - ok false only for a criterion the behaviour does not meet. Say what is wrong and where.
-- blocked is for the environment, never for the story. Return blocked, with the reason, only when you could not open or exercise the built screen, or the API the criteria need, for a cause outside the story's diff (\`git diff ${base}..HEAD\` in ${u.dir}): the browser's session is gone, as a redirect to /login that you cannot sign in past shows, or the stack does not serve an endpoint the criteria need that the diff neither adds nor changes. The story then goes back with no try used, and your criteria${ctx.boards && ctx.boards.length ? ' and boards' : ''} are not read. Never return blocked for a defect of the story: a page or an endpoint the diff adds or changes that fails, errors or is missing, an app that does not start because of the diff, or a criterion its code does not meet is a criterion with ok false${ctx.boards && ctx.boards.length ? ', or a difference from a board' : ''}.${setupLine('verify', ctx.key)}
-${designSection(ctx, design)}
+- blocked is for the environment, never for the story. Return blocked, with the reason, only when you could not open or exercise the built screen, or the API the criteria need, or run a check of the code, for a cause outside the story's diff (\`git diff ${base}..HEAD\` in ${u.dir}): the browser's session is gone, as a redirect to /login that you cannot sign in past shows, or the stack does not serve an endpoint the criteria need that the diff neither adds nor changes. The story then goes back with no try used, and your checks${ctx.boards && ctx.boards.length ? ', criteria and boards' : ' and criteria'} are not read. Never return blocked for a defect of the story: a page or an endpoint the diff adds or changes that fails, errors or is missing, an app that does not start because of the diff, or a criterion its code does not meet is a criterion with ok false${ctx.boards && ctx.boards.length ? ', or a difference from a board' : ''}.${setupLine('verify', ctx.key)}
+
+${checksSection(ctx, u)}${designSection(ctx, design)}
 ${criteriaSection(ctx)}
 
 ${resultFile(file)}
 ## Your task now
-Exercise every criterion of the story, and return one entry for each, by its number, with its text copied verbatim.
+Run the code's checks and exercise every criterion of the story, and return one entry for each check, and one for each criterion, by its number, with its text copied verbatim.
 Return raw structured data only.`
 
 // The task "Set up the project" is built straight in the root, before every
@@ -1057,10 +1085,10 @@ ${BOARD} The one exception is the Setup doc below.
 ## What the setup does
 - Run \`git init\` in ${root}, unless ${root} is itself the top folder of a git repository (\`git rev-parse --show-toplevel\` there prints ${root}).
 - Set up the stack the Project spec names. Find the Project spec with \`${omniAs('impl')} doc list --global --json\` and read it with \`${omniAs('impl')} doc read <its ID>\`. Where it leaves a choice open, choose, and name the choice in decisions.
-- Write \`.omni.toml\` in ${root} with a \`[checks]\` table whose \`fast\` command runs the project's lint or typecheck and its tests. It must pass.
+- Give the project a command that runs its lint or typecheck and one that runs its tests. They must pass.
 - Add \`.omni/\` to \`.gitignore\`: the workflow keeps its run there.
 - Commit what the setup made, so that nothing is left uncommitted. Never push, and never add a remote.
-- Last, write the project-level doc \`Setup\` in the pillar \`architecture\`: the folders, the libraries, and the commands to start the app and to run the tests. When a project-level doc titled Setup exists (\`${omniAs('impl')} doc list --global --json\`), update that doc with \`${omniAs('impl')} doc edit <its ID>\`; else create it with \`${omniAs('impl')} doc create --global --kind html --pillar architecture --title Setup\`.
+- Last, write the project-level doc \`Setup\` in the pillar \`architecture\`: the folders, the libraries, and the commands to start the app and to check the code: its lint or typecheck, and its tests. When a project-level doc titled Setup exists (\`${omniAs('impl')} doc list --global --json\`), update that doc with \`${omniAs('impl')} doc edit <its ID>\`; else create it with \`${omniAs('impl')} doc create --global --kind html --pillar architecture --title Setup\`.
 
 ## Rules
 - Build only the setup: nothing a later task of the track builds.
@@ -1077,7 +1105,7 @@ Return raw structured data only.`
 const setupVerifyPrompt = (ctx, file) => `You check the task ${ctx.key}, "Set up the project", of the track "${track}" by running it. ${READ_ONLY}
 
 ## Where
-${root}, the project's folder, where the task was built and committed, and where its fast check (\`${checks.fast}\`) passed. Work only there: cd into it first, and run every command there. Never check out or create a branch.
+${root}, the project's folder, where the task was built and committed. Work only there: cd into it first, and run every command there. Never check out or create a branch.
 
 ${storySection(ctx, 'verify', { decisions: 'They are settled: judge against them as if the spec said so.' })}
 
@@ -1089,11 +1117,14 @@ ${BOARD}
 - A criterion with human_check true: exercise what you can; ok is true unless what you ran contradicts it. A human confirms it later.
 - ok false only for a criterion the setup does not meet. Say what is wrong and where.
 
+## The code's checks
+${runChecks('as the project-level doc titled Setup gives them, or, where it gives none, the project\'s own files')} ${CHECKS_RESULT} A check that failed sends the task back, as a criterion not met does.
+
 ${criteriaSection(ctx)}
 
 ${resultFile(file)}
 ## Your task now
-Exercise every criterion of the task, and return one entry for each, by its number, with its text copied verbatim.
+Run the code's checks and exercise every criterion of the task, and return one entry for each check, and one for each criterion, by its number, with its text copied verbatim.
 Return raw structured data only.`
 
 // The policy carries the rules of the writing-tests skill itself: another
@@ -1160,7 +1191,16 @@ const TESTS_SCHEMA = {
     recommendation: { type: 'string', description: 'Only with needs_decision: the option you suggest' },
     node: { type: 'string', description: 'Only with needs_decision: the ID of the node of the story\'s Covers lines the question belongs to; leave out when none fits' },
     commit: { type: 'string', description: 'The test: commit hash, or empty string when no test change was needed' },
-    check: { type: 'string', description: 'The one command, run from the root of your worktree, the delivery folder, as the workflow runs it there, that runs exactly the tests you added (e.g. cargo test -p omni-core --test design_tokens, or pnpm --filter web exec vitest run src/x.test.tsx); empty when you added nothing' },
+    check: { type: 'string', description: 'The one command, run from the root of your worktree, the delivery folder, that runs exactly the tests you added (e.g. cargo test -p omni-core --test design_tokens, or pnpm --filter web exec vitest run src/x.test.tsx); empty when you added nothing' },
+    checked: {
+      type: 'object',
+      required: ['ok', 'evidence'],
+      description: 'With a check: how it ended when you ran it to its end on your last commit',
+      properties: {
+        ok: { type: 'boolean', description: 'true only when the command passed' },
+        evidence: { type: 'string', description: 'Its summary line when it passed; the failing lines when it did not' },
+      },
+    },
     oracle: {
       type: 'array',
       description: 'The oracle table, written from the story before reading the implementation: one row per key example',
@@ -1267,7 +1307,7 @@ const FINAL_SCHEMA = {
   type: 'object',
   required: ['healthy', 'journeys', 'report'],
   properties: {
-    healthy: { type: 'boolean', description: 'The run\'s last check passed and every cross-story journey worked' },
+    healthy: { type: 'boolean', description: 'Every check you ran passed and every cross-story journey worked' },
     journeys: { type: 'array', items: { type: 'string' }, description: 'Each cross-story journey you exercised, with the outcome' },
     report: { type: 'string' },
   },
@@ -1280,8 +1320,8 @@ The delivery folder ${workDir}, on the branch ${branch} at its landed commit, wh
 ## The stories this run landed
 ${landed.map((key) => `- ${key}${unitOf(key).track === track ? '' : `, of the track "${unitOf(key).track}": read it with \`${omniAs('final', key)} story read ${key}\``}`).join('\n')}
 
-## The run's checks
-The workflow ran its checks on every story before it landed, so run none of them yourself, not even the fast command: your Bash call stops after 10 minutes, and a check can take longer. ${lastCheck ? `The run's last check, ${lastCheck.name} (\`${lastCheck.cmd}\`) on ${lastCheck.on}, ${lastCheck.run.ok ? 'passed.' : `${ended(lastCheck.run)}.`}` : 'The workflow ran no check in this run.'}
+## The code's checks
+Each story's verifier ran the code's checks before the story landed, and the workflow keeps no result of them. ${runChecks(checksSource('final', undefined, rigDoc))} Say in report each command you ran and how it ended; when you ran none, say so.
 
 ${BOARD}
 
@@ -1289,7 +1329,7 @@ ${resultFile(file)}
 ## Your task now
 1. Each story was checked on its own. Find the user journeys in these stories (\`${omniAs('final')} story read <key>\`) and in the track's docs (\`${omniAs('final')} doc list\`, which gives each doc's pillar, then \`${omniAs('final')} doc read <doc>\` for a spec doc; a ui doc can be hundreds of KB, so read of it the nodes the stories link, with \`${omniAs('final')} doc read <doc> --node <node_id>\`, one --node for each) that span several of them (one story's output is another's input, a flow through several screens or endpoints), and exercise up to 3 of them for real, with the real components. Report each with its outcome.
 2. Stop every process and remove every container you started for the journeys, and confirm none is left.
-Do NOT change any code. healthy is false if the run's last check failed or a journey fails; a failure is reported, not repaired.
+Do NOT change any code. healthy is false if a check you ran failed or a journey fails; a failure is reported, not repaired.
 Return raw structured data only.`
 
 // ---- the council -----------------------------------------------------------
@@ -1468,7 +1508,7 @@ root = started.root
 branch = started.branch
 workDir = started.dir
 // The units of the other tracks the run builds, each with its repository's
-// delivery folder, branch and checks; none in a run of one track.
+// delivery folder and branch; none in a run of one track.
 units = Array.isArray(started.units) ? started.units : []
 tree = started.tree === true
 how = started.how || { operations: null, tables: null }
@@ -1482,7 +1522,6 @@ let setupDoc = typeof started.setup === 'string' && started.setup ? started.setu
 rigDoc = typeof started.rig === 'string' && started.rig ? started.rig : null
 log(setupKey ? `Run ${runId} on ${track}: ${setupKey} sets the project up first, in ${root}` : `Run ${runId} on ${track}: stories land on ${branch}, now at ${String(started.tip).slice(0, 7)}`)
 for (const u of units) log(`The run also builds the tasks of the track ${u.track} that ${track} waits on, in ${u.root}${u.dir ? `, on its own ${u.branch}` : ''}`)
-let checks = started.checks
 // What has landed on deliver/<slug>: where start left it, then where each
 // story landed.
 let tip = started.tip
@@ -1491,26 +1530,21 @@ let tip = started.tip
 
 // ---- 2. unblock --------------------------------------------------------------
 // An answer to a story's question starts its next round of attempts.
-// One call carries the run's first steps: the checks args.checks sets, the
-// unblock pass, and the stories the clarity pass has to check.
+// One call carries the run's first steps: the unblock pass, and the stories
+// the clarity pass has to check.
 let unblocked = { unblocked: [] }
 let pendingClarity = []
 let retried = []
-// The checks args.checks sets and the stories the clarity pass has to check:
-// in a setup run, in a call of their own after repo-open. The setup task
-// gets no clarity check.
-const own = A.checks && typeof A.checks === 'object'
-const settings = () => [...(own ? [['checks-set', { checks: A.checks }]] : []), ['clarity-pending', {}]]
-const takeSettings = (bodies) => {
-  if (own) checks = bodies[0].checks
-  pendingClarity = bodies[bodies.length - 1].keys.filter((key) => key !== setupKey)
+// The stories the clarity pass has to check: in a setup run, in a call of
+// its own after repo-open. The setup task gets no clarity check.
+const takePending = (body) => {
+  pendingClarity = body.keys.filter((key) => key !== setupKey)
 }
 const unblock = async () => {
-  const later = setupKey ? [] : settings()
-  const bodies = await steps([...later.slice(0, -1), ['unblock-pass', {}], ['retry-pass', { tries: MAX_ATTEMPTS }], ...later.slice(-1)])
-  if (later.length) takeSettings([...bodies.slice(0, later.length - 1), bodies[bodies.length - 1]])
-  unblocked = bodies[later.length ? later.length - 1 : 0]
-  retried = bodies[later.length ? later.length : 1].retried || []
+  const bodies = await steps([['unblock-pass', {}], ['retry-pass', { tries: MAX_ATTEMPTS }], ...(setupKey ? [] : [['clarity-pending', {}]])])
+  if (!setupKey) takePending(bodies[2])
+  unblocked = bodies[0]
+  retried = bodies[1].retried || []
   for (const line of unblocked.log || []) log(line)
   if (unblocked.unblocked.length) log(`Unblocked ${unblocked.unblocked.join(', ')}`)
   if (retried.length) log(`Parked tasks tried again: ${retried.join(', ')}`)
@@ -1830,10 +1864,6 @@ const implement = async (key, rework, conflict) => {
   for (let asked = 0; ; asked++) {
     const attempt = ctx.attempt + 1
     const r = await persist(key, 'the implementer', () => act(attempt >= 2 ? 'implRetry' : 'impl', (file) => implPrompt(ctx, opened, attempt, task, file, design), { label: `impl:${key}`, phase: 'Deliver', schema: IMPL_SCHEMA }))
-    // An implementer may start the app: where the project sets stack_down, it
-    // runs after each one, so that nothing is left running under the review
-    // or the checks.
-    await stopStack(key, `the implementer of ${key} may have left up`)
     if (!r) return noResult(key, `the implementer returned nothing, ${AGAIN_AFTER.length + 1} times`)
     const unread = r.status === 'ready' && !nodesAsked ? unreadNodes(ctx, r) : []
     if (unread.length) {
@@ -2071,8 +2101,8 @@ const deliverAll = async () => {
 // lands there: what has landed moves to its head.
 // Why testing stopped in a repository, once it has: it stays stopped for the
 // rest of the run. A story that gets to its test turn after that waits in
-// reviewed for the next run. A run across parts stops one repository only: a
-// check that fails on one repository's landed code says nothing of another's,
+// reviewed for the next run. A run across parts stops one repository only: an
+// environment that is gone in one repository says nothing of another's,
 // whose stories go on landing; a story that waits on one held back waits on,
 // as the board holds it back. testingStopped: the first stop's reason, which
 // the run returns.
@@ -2080,73 +2110,11 @@ const TEST = 'Test'
 const testingStops = new Map()
 let testingStopped = null
 const stoppedFor = (key) => testingStops.get(unitOf(key).root) || null
-const LANE_CHECKS = ['fast', 'stack_up', 'stack']
-// The checks a story's test turn runs: on a track with a test rig only fast,
-// since the verifier starts what the story needs and stops it again.
-const laneChecks = (u) => LANE_CHECKS.filter((n) => u.checks[n] && (!u.rig || n === 'fast'))
-// The repositories whose stack this run has reset before its first stack_up
-// there: a run that stopped can have left a story's state on the stack, which
-// the first story of the next run would pay an attempt for. Each repository's
-// checks start a stack of their own.
-const stackReset = new Set()
-// The run's last check, in whichever repository, on a story or on the landed
-// code without it, with its command, for the journeys check, which runs none
-// itself: an agent's Bash call stops after 10 minutes.
-let lastCheck = null
-
-// A command run as a job in the delivery folder, to its end: one courier
-// starts it and waits for it within its Bash call, and each one after waits
-// again while it runs. before: steps that go ahead of the start in the same
-// call, whose bodies come back as before. A start or a wait
-// that throws, on a courier that failed or at the hard cap, stops the job
-// first, past the cap: the job would run on beside the next story. A
-// start whose answer never came back may have started its job all the same,
-// which job-kill finds by the start's opId. It runs in the folder of the
-// story's repository. A job of no story, such as the stack_down of the
-// start, has no key.
-const job = async (key, name, cmd, past = false, before = [], cwd = unitOf(key).dir) => {
-  const call = opIdOf(`job-start-${key || 'run'}`)
-  // The start's own opId: in a batch, the call's with its place in it.
-  const start = before.length ? `${call}.${before.length + 1}` : call
-  let id = null
-  try {
-    const bodies = await steps([...before, ['job-start', { name, ...(key ? { key } : {}), cmd, cwd, waitSeconds: JOB_WAIT }]], { key, past, opId: call })
-    const started = bodies[bodies.length - 1]
-    id = started.id
-    let w = started
-    while (!w.done) w = await step('job-wait', { id, maxSeconds: JOB_WAIT }, { key, past })
-    return { ok: w.result.ok === true, timedOut: w.result.timedOut === true, id, log: started.log, before: bodies.slice(0, -1) }
-  } catch (e) {
-    try {
-      await step('job-kill', id ? { id } : { start }, { key, past: true })
-    } catch (k) {
-      log(`${key || 'The run'}: the job ${id || `of ${start}`} could not be stopped: ${(k && k.message) || k}`)
-    }
-    throw e
-  }
-}
-// How a job ended, and where its log is: no courier carries its output. A
-// finding or a note names the job, and the helper quotes the log's end.
-const failedHow = (r) => (r.timedOut ? 'ran past its limit' : 'failed')
-const ended = (r) => `${failedHow(r)}: its output is in ${r.log}`
-// The project's stack_down, as a job in the delivery folder of the story's
-// repository, or of u. A stop that fails is logged, and the run goes on all
-// the same.
-const stopStack = async (key, where, past = false, u = unitOf(key)) => {
-  const down = u.checks.stack_down
-  if (!down) return
-  try {
-    const stopped = await job(key, 'stack_down', down, past, [], u.dir)
-    if (!stopped.ok) log(`The stack ${where} did not stop: \`${down}\` ${ended(stopped)}`)
-  } catch (e) {
-    log(`The stack ${where} did not stop: ${(e && e.message) || e}`)
-  }
-}
 
 // Trouble that is not the story's stops testing in its repository for the
 // rest of the run, with a note in the report, and the story goes back to
 // reviewed with no attempt used.
-const stopTesting = async (key, why, more = '') => {
+const stopTesting = async (key, why) => {
   testingStops.set(unitOf(key).root, why)
   testingStopped = testingStopped || why
   // A release that fails leaves the story held in testing, which the next
@@ -2156,7 +2124,7 @@ const stopTesting = async (key, why, more = '') => {
   } catch (e) {
     notes.push(`${key} could not be released when testing stopped, and stays in testing until the next run's start releases it: ${(e && e.message) || e}`)
   }
-  notes.push(`Testing stopped on ${key}: ${why}.${more ? ` ${more}` : ''}`)
+  notes.push(`Testing stopped on ${key}: ${why}.`)
   log(`${key}: testing stopped for the rest of the run: ${why}`)
   return { key, outcome: 'testing_stopped', detail: why }
 }
@@ -2164,12 +2132,12 @@ const stopTesting = async (key, why, more = '') => {
 // A verifier that could not exercise its task for a cause outside the task's
 // code, such as a browser session that is gone or a stack that does not serve
 // an API the task needs, says so with blocked: the task goes back to reviewed
-// with no attempt used and no finding, as when a failed check fails on the
-// landed code too, and the run goes on with the next task. The report's notes
-// name the task and the verifier's reason. A second task blocked so in one
-// repository stops testing there for the rest of the run, as the same error
-// stopping a second story stops new claims: the environment is not coming back
-// in this run. envBlocked: the first such task, by repository.
+// with no attempt used and no finding, and the run goes on with the next
+// task. The report's notes name the task and the verifier's reason. A second
+// task blocked so in one repository stops testing there for the rest of the
+// run, as the same error stopping a second story stops new claims: the
+// environment is not coming back in this run. envBlocked: the first such
+// task, by repository.
 const envBlocked = new Map()
 const blockedByEnv = async (key, v) => {
   const repo = unitOf(key).root
@@ -2188,16 +2156,23 @@ const blockedByEnv = async (key, v) => {
   return { key, outcome: 'env_blocked', detail: 'its verifier could not exercise it, for a cause outside its code; back to reviewed with no try used' }
 }
 
-// A story's test turn: task-ready gives the head to judge; its checks run in
-// the delivery folder as jobs, the run's first stack_up after stack_reset,
-// and a failed one once more on the code without the story, the landed
-// commit, after stack_reset for a stack check; the verifier runs it; then
-// what a check or the verifier left or committed in the folder is thrown
-// away, and task-land lands the head. A failure sends the story back for the
-// next attempt, as a failed review does, in the same folder, with the stack
-// reset when it holds the story's build. A turn that started the stack stops
-// it at its end, however it ended: nothing runs between two stories, and the
-// next one's stack_up starts it again.
+// A story's test turn: task-ready gives the head to judge; the verifier runs
+// the code's checks and the story; then what the verifier left or committed
+// in the folder is thrown away, and task-land lands the head. Every check
+// that failed, criterion not met and difference from a board is a finding,
+// and together they send the story back for the next attempt, as a failed
+// review does, in the same folder. A verifier that returns no check has not
+// shown the code's checks green: its story is released, with no attempt
+// used, and the report's notes say so.
+// The checks of the code a verifier ran, each with its place in its result.
+const ranChecks = (v) => (Array.isArray(v.checks) ? v.checks : []).map((c, at) => ({ c, at })).filter(({ c }) => c && typeof c === 'object')
+// Those that did not pass, as findings, whose text comes from the verifier's
+// file.
+const redChecks = (v) => ranChecks(v).filter(({ c }) => c.ok !== true).map(({ c, at }) => ({ text: words('The check `', part(v, ['checks', at, 'command'], String(c.command ?? '')), '` failed: ', part(v, ['checks', at, 'evidence'], String(c.evidence ?? ''))), files: [] }))
+const noChecks = (key) => {
+  notes.push(`${key} did not land: its verifier returned no check of the code. It went back to its waiting state with no try used.`)
+  return noResult(key, 'the verifier returned no check of the code', false)
+}
 // The boards of a task the verifier that landed it did not compare, with the
 // distinct reasons, or null when it compared them all. A reason is a part of
 // the verifier's result file, joined by the helper, which cuts it.
@@ -2223,9 +2198,9 @@ const uncomparedOf = (ctx, v) => {
 // story starts at its test turn, and task-open gives them.
 const testStory = async (key, work) => {
   if (stoppedFor(key)) return { key, outcome: 'reviewed', detail: 'testing stopped in its repository earlier in this run, so the story waits in reviewed for the next run' }
-  // The branch and the checks of the story's repository: the start's, but
-  // for a task of another part built in a repository of its own.
-  const { root: repo, branch, checks, rig } = unitOf(key)
+  // The branch of the story's repository: the start's, but for a task of
+  // another part built in a repository of its own.
+  const { root: repo, branch } = unitOf(key)
   const where = repo === root ? '' : ` in ${repo}`
   // The claim, the story's place in the delivery folder when it starts here,
   // the head to judge and the story's context, for the verifier, come in one
@@ -2240,68 +2215,19 @@ const testStory = async (key, work) => {
   if (ready.outcome !== 'ready') return sendBack(key, 'testing', [{ text: ready.reason, files: ready.files || [] }], true, `in the delivery folder: ${ready.reason}`)
   const { base } = opened
   const { head } = ready
-  // Whether the stack holds the story's build: from its stack_up on, until a
-  // stack_up on the landed code or the reset.
-  let stack = false
-  // Whether this turn started the stack, which its end then stops.
-  let up = false
   let reset = false
   // The folder as the story was judged: on the branch at its head, without
-  // what a check or the verifier left or committed there, or checked out.
-  // stack_reset, when the project sets one, clears what a story left in the
-  // stack, such as a migration in its database, on which the stack_up of the
-  // next story, a tree without it, would fail.
+  // what the verifier left or committed there, or checked out.
   const toHead = async (past = false) => {
     if (reset) return
     await steps([['work-back', {}], ['work-clean', { to: head }]], { key, past })
     reset = true
-    if (!stack) return
-    stack = false
-    if (checks.stack_reset) {
-      const cleared = await job(key, 'stack_reset', checks.stack_reset, past)
-      if (!cleared.ok) log(`${key}: the stack did not reset: \`${checks.stack_reset}\` ${ended(cleared)}`)
-    }
   }
   const fail = async (findings, what) => {
     await toHead()
     return sendBack(key, 'testing', findings, true, what)
   }
   try {
-    for (const name of laneChecks({ checks, rig })) {
-      if (name === 'stack_up') {
-        stack = true
-        up = true
-        if (checks.stack_reset && !stackReset.has(repo)) {
-          const cleared = await job(key, 'stack_reset', checks.stack_reset)
-          stackReset.add(repo)
-          if (!cleared.ok) log(`${key}: the stack did not reset before the run's first stack_up: \`${checks.stack_reset}\` ${ended(cleared)}`)
-        }
-      }
-      const run = await job(key, name, checks[name])
-      lastCheck = { name, cmd: checks[name], on: `${key} on ${branch}${where}`, run }
-      if (run.ok) continue
-      // Once more on the code without the story, the landed commit, once
-      // what the check left in the folder is gone: a stack check after
-      // stack_reset, and the stack check after a stack_up there, since until
-      // then the stack holds the story's build and what it left.
-      await steps([['work-clean', { to: head }], ['work-base', {}]], { key })
-      let which = null
-      let again = null
-      for (const n of [...(name !== 'fast' && checks.stack_reset ? ['stack_reset'] : []), ...(name === 'stack' && checks.stack_up ? ['stack_up', 'stack'] : [name])]) {
-        which = n
-        if (n === 'stack_up') stack = false
-        again = await job(key, n, checks[n])
-        if (n !== 'stack_reset') lastCheck = { name: n, cmd: checks[n], on: `${branch} without ${key}${where}`, run: again }
-        if (!again.ok) break
-      }
-      if (!again.ok) {
-        await toHead()
-        const state = which === 'fast' ? '' : '\n\nIf a story left state on the stack, make stack_reset (or stack_up) reset it: a migration of a story that was sent back, for one, stays in the stack\'s database, and fails every stack_up of a tree without it.'
-        return stopTesting(key, `the ${name} check failed on it, and the ${which} check on ${branch} without it`, `On ${branch} at ${base.slice(0, 7)}, \`${checks[which]}\` ${failedHow(again)}.${state}`)
-      }
-      return fail([{ text: `The ${name} check (\`${checks[name]}\`) ${failedHow(run)}. It passes on ${branch} without the story.`, files: [], job: run.id }], `its ${name} check, which passes on ${branch} without it`)
-    }
-
     const design = await designFor(ctx)
     const v = await persist(key, 'the verifier', () => act('verify', (file) => verifyPrompt(ctx, base, file, design), { label: `verify:${key}`, phase: TEST, schema: verifySchema(ctx) }))
     if (!v) {
@@ -2314,6 +2240,11 @@ const testStory = async (key, work) => {
       await toHead()
       return blockedByEnv(key, v)
     }
+    if (!ranChecks(v).length) {
+      await toHead()
+      return noChecks(key)
+    }
+    const red = redChecks(v)
     // A test obligation is the test author's, and the write-back the docs
     // agent's, whatever the verifier says of them.
     const owed = unjudged(ctx)
@@ -2330,14 +2261,14 @@ const testStory = async (key, work) => {
       text: words('Differs from the board ', part(v, ['boards', i, 'board'], String(x.board ?? '')), ': ', KINDS[d.kind] || part(v, ['boards', i, 'differences', j, 'kind'], 'a difference'), ': ', part(v, ['boards', i, 'differences', j, 'what'], String(d.what ?? ''))),
       files: [],
     }] : [])))
-    if (unmet.length || differs.length) {
-      const what = [...(unmet.length ? [`${unmet.length} criteri${unmet.length === 1 ? 'on' : 'a'} not met`] : []), ...(differs.length ? [plural(differs.length, 'difference', 'differences') + ' from the boards'] : [])].join(' and ')
-      return fail([...unmet, ...differs], `its verification with ${what}`)
+    if (red.length || unmet.length || differs.length) {
+      const what = [...(red.length ? [`${plural(red.length, 'check', 'checks')} failed`] : []), ...(unmet.length ? [`${unmet.length} criteri${unmet.length === 1 ? 'on' : 'a'} not met`] : []), ...(differs.length ? [plural(differs.length, 'difference', 'differences') + ' from the boards'] : [])].join(' and ')
+      return fail([...red, ...unmet, ...differs], `its verification with ${what}`)
     }
 
-    // The story lands as its checks and its verifier found it: the folder
-    // back on the branch at the head that was judged, without what the
-    // verifier left or committed, and task-land, in one call. A folder that
+    // The story lands as its verifier found it: the folder back on the
+    // branch at the head that was judged, without what the verifier left or
+    // committed, and task-land, in one call. A folder that
     // task-land refuses all the same, such as one a process an agent left
     // running wrote to in between, is put back once more, and the story lands
     // from that.
@@ -2358,20 +2289,13 @@ const testStory = async (key, work) => {
     return { landed: true, ctx, base: landed.base, final: landed.final }
   } catch (e) {
     // The folder goes back to the story as it was judged whatever stopped
-    // it, and the stack is reset, past the agent cap too; the error goes on
-    // to the story's chain.
+    // it, past the agent cap too; the error goes on to the story's chain.
     try {
       await toHead(true)
     } catch (r) {
       log(`${key}: the delivery folder could not be put back at ${head.slice(0, 7)}: ${(r && r.message) || r}`)
     }
     throw e
-  } finally {
-    // The stack lives only inside the turn that started it, however the turn
-    // ended, past the agent cap too. With a rig the verifier stops what it
-    // started, and the turn stops it once more, since a verifier that died
-    // stopped nothing.
-    if (up || rig) await stopStack(key, `of ${key}`, true)
   }
 }
 
@@ -2381,15 +2305,16 @@ const testStory = async (key, work) => {
 // of the run has ended: with end only when tests-due finds no task of the
 // track open, with now whatever is open. No task is open in the delivery
 // folder then, which is on its branch at the landed commit, so the author
-// works there and commits on the branch; work-clean throws away what it left
-// uncommitted, such as a mutant, the author's check runs as a job, and
-// tests-land lands the commits: what has landed moves to them, and so does
-// where the track's tests are up to, so that a later run writes them only for
-// what landed after. A red check or a refused landing gets the author once
-// more, with the reason; a second failure, a defect, a question, a blocked
-// author and one that returns nothing drop the tests: the folder goes back to
-// the landed commit and the report's notes say why. The tasks are done
-// whatever happens here. A repository where testing stopped gets none.
+// works there, commits on the branch, runs the tests' check itself and
+// returns how it ended; work-clean throws away what it left uncommitted,
+// such as a mutant, and tests-land lands the commits: what has landed moves
+// to them, and so does where the track's tests are up to, so that a later run
+// writes them only for what landed after. A red check or a refused landing
+// gets the author once more, with the reason; a second failure, a defect, a
+// question, a blocked author and one that returns nothing drop the tests: the
+// folder goes back to the landed commit and the report's notes say why. The
+// tasks are done whatever happens here. A repository where testing stopped
+// gets none.
 // A run across parts does this once per repository, the start's and then
 // each other part's: what landed there is tested there, by an author of its
 // own in that repository's delivery folder, told that unit's track, and every
@@ -2408,7 +2333,7 @@ const TRACK_KEY = 'track-tests'
 const trackAuthorPrompt = (due, base, task, file, u = unitOf(null)) => `You write the lasting regression tests for the track "${u.track}", once, for all of its tasks that have landed, with a fresh context.
 
 ## Your worktree
-${u.dir}, the delivery folder, on the branch ${u.branch} at ${base.slice(0, 7)}, its landed commit, where every task below has landed: the workflow ran its checks on each, and a verifier confirmed each against its criteria by hand. Work only there: cd into it first, and run every command there. Commit your tests there, on ${u.branch}: the workflow lands your commits once their check has passed. ${stay(u.branch)} You own tests; you never change production code.
+${u.dir}, the delivery folder, on the branch ${u.branch} at ${base.slice(0, 7)}, its landed commit, where every task below has landed: a verifier ran the code's checks on each, and confirmed each against its criteria by hand. Work only there: cd into it first, and run every command there. Commit your tests there, on ${u.branch}: the workflow lands your commits once their check has passed. ${stay(u.branch)} You own tests; you never change production code.
 
 ## The track
 What the track changed is \`git diff ${due.from || base}..${base}\`${due.from ? '' : ' (no earlier commit is known: read the log of the branch to find where the track starts)'}. Its tasks that are done: ${due.done.join(', ')}. Read each with \`OMNI_RUN=${runId} OMNI_ROLE=tests OMNI_TRACK=${quote(u.track)} omni story read <key> --json\`: its title and text, its criteria (numbered from 0), its decisions (settled: test against them as if the spec said so) and its links. A decision whose choice reads "${TEST_OBLIGATION_TEXT}" names a criterion that is a test obligation: the verifier skipped it, and it is yours. Ignore the findings: they say what earlier attempts got wrong, not what a task requires. A task's criterion that a later task changed is settled by the later task: test what the code must do now.
@@ -2422,8 +2347,8 @@ ${CONVENTIONS}${TEST_POLICY}
 - INVENTORY, before writing any test: search by the names in the diff and the tasks' files, and run the existing tests you find. Record each in existingCoverage, and for each new test the closest existing ones in overlapCheck.
 - PROVE IT GOES RED for every new test: record in sensitivity each mutant you applied, that the new test went red, and which existing tests you ran against it that stayed green. Production files must be unchanged when you finish (git status shows no production changes).
 - A test that only searches a source file's text for a string pins how the code is written, not what it does: write one only when no seam can run the behaviour, and say so in its risk.
-- Never start the stack or run the stack tests${u.checks.stack ? ` (\`${u.checks.stack}\`)` : ''}, and never run \`docker compose up\` or \`docker compose run\`. A risk that only a test against the stack would catch gets no test from you: list it in notAdmitted, with "needs the stack" as what catches it.
-- Before you commit, run the test files you touched and the typecheck of their package, not the full suite: the workflow runs the command you return in check once more before it lands your tests. Leave the working tree clean: no mutant left in a production file, no uncommitted test file. Commit only test files, in one or a few commits: "test: <summary>". If you add nothing, commit nothing and return an empty commit and an empty check.
+- Never start the stack or run the stack tests, and never run \`docker compose up\` or \`docker compose run\`. A risk that only a test against the stack would catch gets no test from you: list it in notAdmitted, with "needs the stack" as what catches it.
+- Before you commit, run the test files you touched and the typecheck of their package, not the full suite. Leave the working tree clean: no mutant left in a production file, no uncommitted test file. Commit only test files, in one or a few commits: "test: <summary>". Then run the command you return in check to its end, on your last commit, and return in checked how it ended: ok true only when it passed, and as evidence its summary line when it passed, or the failing lines when it did not. The workflow lands your tests only when it passed. If you add nothing, commit nothing and return an empty commit and an empty check.
 - If you genuinely cannot continue, status blocked with the reason in blockers.
 
 ${resultFile(file)}
@@ -2432,7 +2357,7 @@ ${task}
 Return raw structured data only.`
 const WRITE_TRACK_TESTS = 'Write the track\'s regression tests by the policy above, commit them, and return the result.'
 const fixTrackTests = (why, u = unitOf(null)) => `An earlier session committed tests in the delivery folder, on ${u.branch}, and they did not land: ${why}.
-Every task has landed. Fix the tests, never the production code, so that they land: for a check that failed, read the end of its output and make the check pass. Commit the fix on top of those commits, and return the result with the check.`
+Every task has landed. Fix the tests, never the production code, so that they land: for a check that failed, run it again and make it pass. Commit the fix on top of those commits, and return the result with the check and how it ended.`
 // u: the repository's unit, the start track's or another part's; where: how
 // the notes name the repository, nothing in a run of one.
 const trackTests = async (u, where) => {
@@ -2477,15 +2402,18 @@ const trackTests = async (u, where) => {
     if (r.status !== 'done') return { drop: words('the test author is blocked: ', part(r, ['blockers'], String(r.status))) }
     return { tests: r }
   }
-  // The tests' landing: work-clean at the folder's HEAD, which keeps the
-  // author's commits, the author's check as a job, work-clean again for what
-  // the check left, and tests-land. Gives landed, nothing, or failed with why
-  // and the check.
+  // The tests' landing: the check as the author ran it, which must have
+  // passed; then work-clean at the folder's HEAD, which keeps the author's
+  // commits and throws away what it left uncommitted, and tests-land. Gives
+  // landed, nothing, or failed with why, a text or words(...) with the
+  // author's evidence from its file, and the check.
   const land = async (tests, before) => {
-    await step('work-clean', at, { key: TRACK_KEY })
     const check = String(tests.check || before).trim()
-    const run = check ? await job(TRACK_KEY, 'tests', check, false, [], u.dir) : null
-    if (run && !run.ok) return { failed: `their check \`${check}\` ${ended(run)}`, check }
+    const ran = tests.checked && typeof tests.checked === 'object' ? tests.checked : null
+    if (check && !(ran && ran.ok === true)) {
+      await step('work-clean', at, { key: TRACK_KEY })
+      return { failed: ran ? words(`their check \`${check}\` failed: `, part(tests, ['checked', 'evidence'], 'the author gave no evidence')) : `the author did not say how their check \`${check}\` ended`, check }
+    }
     const [, landing] = await steps([['work-clean', at], ['tests-land', at]], { key: TRACK_KEY })
     if (landing.nothing) return { nothing: true }
     if (!landing.landed) return { failed: `they did not land: ${landing.reason}`, check }
@@ -2497,11 +2425,11 @@ const trackTests = async (u, where) => {
   if (written.drop) return drop(written.drop)
   let turn = await land(written.tests, '')
   if (turn.failed) {
-    log(`The track's tests${where} did not land: ${turn.failed}; the author is asked once more`)
-    written = await author(fixTrackTests(turn.failed, u))
+    log(`The track's tests${where} did not land: ${plainOf(turn.failed)}; the author is asked once more`)
+    written = await author(fixTrackTests(plainOf(turn.failed), u))
     if (written.drop) return drop(written.drop)
     const again = await land(written.tests, turn.check || '')
-    turn = again.failed ? { failed: `${again.failed}, after the author was asked once more` } : again
+    turn = again.failed ? { failed: words(again.failed[WORDS] || again.failed, ', after the author was asked once more') } : again
   }
   if (turn.failed) return drop(turn.failed)
   if (turn.nothing) {
@@ -2597,9 +2525,9 @@ const finish = async (journeyLines) => {
 // ---- 2b. setup -------------------------------------------------------------------
 // In a setup run the task "Set up the project" goes first and alone, straight
 // in the root, before any other task is claimed or any clarity check starts.
-// A try: the implementer, setup-check, the fast command as a job in the root
-// and one verifier there; it stops at its first failing check, which leaves
-// a finding and uses the try, and after the last the task is parked. Once
+// A try: the implementer, setup-check and one verifier in the root, which
+// runs the code's checks there; it stops at its first failure, which leaves
+// its findings and uses the try, and after the last the task is parked. Once
 // checked, setup-land makes it done and repo-open does what start does with
 // git in another run: the other tasks then run the normal way. A setup task
 // that is blocked is not claimed. No clarity check, docs agent or test
@@ -2648,22 +2576,17 @@ const runSetup = async (key, round) => {
       if (out) return out
       continue
     }
-    checks = checked.checks
-    const fast = await job(key, 'fast', checks.fast, false, [], root)
-    if (!fast.ok) {
-      out = await failTry('testing', [{ text: `The fast check (\`${checks.fast}\`) ${failedHow(fast)}.`, files: [], job: fast.id }], 'its fast check')
-      if (out) return out
-      continue
-    }
     const v = await persist(key, 'the verifier', () => act('verify', (file) => setupVerifyPrompt(ctx, file), { label: `verify:${key}`, phase: SETUP, schema: VERIFY_SCHEMA }))
     if (!v) return noResult(key, `the verifier returned nothing, ${AGAIN_AFTER.length + 1} times`)
+    if (!ranChecks(v).length) return noChecks(key)
+    const red = redChecks(v)
     const owed = new Set(ctx.obligations)
     const ran = new Map()
     for (const [pos, c] of (v.criteria || []).entries()) if (c && Number.isInteger(c.index) && !ran.has(c.index)) ran.set(c.index, pos)
     const evidence = (pos) => part(v, ['criteria', pos, 'evidence'], String(v.criteria[pos].evidence ?? ''))
     const unmet = range(ctx.criteria).flatMap((i) => (owed.has(i) || (ran.has(i) && v.criteria[ran.get(i)].ok === true) ? [] : [{ text: words('Criterion not met when run: ', ...named(i, v, ran.get(i)), '. ', ran.has(i) ? evidence(ran.get(i)) : 'The verifier did not exercise it.'), files: [] }]))
-    if (unmet.length) {
-      out = await failTry('testing', unmet, `its verification with ${unmet.length} criteri${unmet.length === 1 ? 'on' : 'a'} not met`)
+    if (red.length || unmet.length) {
+      out = await failTry('testing', [...red, ...unmet], `its verification with ${[...(red.length ? [`${plural(red.length, 'check', 'checks')} failed`] : []), ...(unmet.length ? [`${unmet.length} criteri${unmet.length === 1 ? 'on' : 'a'} not met`] : [])].join(' and ')}`)
       if (out) return out
       continue
     }
@@ -2671,7 +2594,6 @@ const runSetup = async (key, round) => {
     branch = opened.branch
     workDir = opened.dir
     tip = opened.tip
-    checks = opened.checks
     setupDoc = opened.setup
     for (const line of opened.log || []) log(line)
     log(`${key}: the project is set up; tasks land on ${branch}, now at ${String(tip).slice(0, 7)}`)
@@ -2688,7 +2610,7 @@ const setUpFirst = async () => {
     notes.push(`The setup task ${setupKey} did not land, so no other task was built in this run.`)
     return false
   }
-  takeSettings(await steps(settings()))
+  takePending(await step('clarity-pending', {}))
   return true
 }
 
@@ -2702,9 +2624,6 @@ try {
   enter('Unblock')
   await unblock()
   if (!setupKey || await setUpFirst()) {
-    // A run that was killed can have left a stack up: where a repository's
-    // checks set stack_down, it runs once, before the first task.
-    for (const u of repos()) await stopStack(null, `an earlier run may have left up${u.root === root ? '' : ` in ${u.root}`}`, false, u)
     enter('Clarity')
     clarityPass()
     enter('Deliver')
@@ -2752,7 +2671,6 @@ return {
   root,
   branch,
   thread: started.thread,
-  checks,
   released: started.released,
   unblocked: unblocked.unblocked,
   clarity,
