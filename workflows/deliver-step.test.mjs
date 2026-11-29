@@ -1111,8 +1111,18 @@ test("a start whose behaviour list fails goes on with tree false, so questions g
   assert.ok(down.log.some((l) => l.includes("behaviour list is down")), down.log.join("\n"));
 });
 
+test("a start in a repository without .omni.toml goes on with no checks: the repository's scripts, which the track's Test rig names, are what the agents run", (t) => {
+  const dirs = scratch(t, [], [], { checks: null });
+
+  const body = start(dirs);
+
+  assert.equal(body.ok, true, body.error);
+  assert.deepEqual(body.checks, { fast: "", stack_up: "", stack: "", stack_reset: "", stack_down: "", seed: "", lint: "" });
+});
+
 test("a start whose checks cannot be read stops before any work and leaves no lock, and is not tried again: a repeat would read the same configuration", (t) => {
   const dirs = scratch(t, [story("US-1", { status: "review", holder: { run: "run-old", stage: "review" } })], [], { checks: null });
+  writeFileSync(join(dirs.root, "bin", "omni"), `#!/bin/sh\nif [ "$1" = checks ]; then echo "invalid TOML in .omni.toml at line 3" >&2; exit 1; fi\nexec "${process.execPath}" "${fakeOmni}" "$@"\n`);
 
   const body = start(dirs);
 

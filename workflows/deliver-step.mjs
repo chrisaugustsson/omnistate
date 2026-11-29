@@ -2885,7 +2885,11 @@ const repoPlan = (b) => {
   try {
     checks = JSON.parse(b.omni(['checks', '--json']))
   } catch (e) {
-    return { ok: false, error: `the checks could not be read: ${failure(e)}`, retry: false }
+    // A repository without .omni.toml has no checks of the run's own: its
+    // scripts, which the track's Test rig names, are what the agents run.
+    // shortcut: matches the CLI's message, give `omni checks` an exit code of its own when a second caller needs to tell
+    if (!/\.omni\.toml not found/.test(failure(e))) return { ok: false, error: `the checks could not be read: ${failure(e)}`, retry: false }
+    checks = {}
   }
   // Pruned first: a folder that lost its .git file is still listed until the
   // prune, and would pass for a worktree. git there would work in whatever
