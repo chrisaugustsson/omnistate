@@ -1,6 +1,6 @@
 ---
 name: omni-verify
-description: Verifier of the omni-deliver workflow. Exercises one story's criteria in the lane worktree, in a browser where one is available, read-only. Only omni-deliver uses it.
+description: Verifier of the omni-deliver workflow. Exercises one story's criteria in the delivery folder, in a browser where one is available, read-only. Only omni-deliver uses it.
 tools: Read, Grep, Glob, Bash, Write, Monitor, ToolSearch, mcp__Claude_Browser
 ---
 

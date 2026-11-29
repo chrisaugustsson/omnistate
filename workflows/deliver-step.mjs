@@ -30,7 +30,7 @@
 //   false when the repeat would be refused the same way: the board refused
 //   the write (a claim of a story that is not waiting, or that another run
 //   holds), another run holds the lock, checks that omni cannot read, a
-//   story worktree with no story/<key> to go back on, a payload the step
+//   delivery worktree that is not at the landed commit, a payload the step
 //   cannot take.
 // - A step that writes records its body under its step name and opId in
 //   .omni/runs/<runId>/applied.json once it worked, and a repeat of that opId
@@ -71,19 +71,19 @@
 //   and nothing is written: the file cannot change once its agent has
 //   finished, so the script carries those parts another way.
 // - Every step that runs records its start, its end and its payload's key in
-//   .omni/runs/<runId>/timings.jsonl, and lane-prepare its rebase; finish
-//   reports them.
+//   .omni/runs/<runId>/timings.jsonl; finish reports them.
 // - A run can build the tasks of other tracks that the start track's tasks
 //   wait on, each track a unit with its part's repository (see start). A
-//   payload with track runs the step on that unit's board: its git, its
-//   worktrees and lane in that repository, omni in that track. Without track,
+//   payload with track runs the step on that unit's board: its git and its
+//   delivery worktree in that repository, omni in that track. Without track,
 //   or with the start track, a step runs as in a run of one track. Every run
 //   file stays in the run root, the start track's folder, whatever the
 //   track. Each call keeps the lock of every repository of the run alive.
 //
 // The steps, each with its payload and the fields its body has besides ok and
 // received, in the order STEPS gives them after start:
-// - start, from flags: run, root, branch, tip, lane, thread (the Run thread),
+// - start, from flags: run, root, branch, tip (what has landed on the branch),
+//   dir (the delivery worktree), thread (the Run thread),
 //   tree (whether the track has a behaviour tree), how ({operations,
 //   tables}: the IDs of the track's docs Operations and Tables, or null,
 //   which run.json keeps too), checks, base (the branch checked out in the
@@ -92,11 +92,30 @@
 //   setupTask (the key of the task "Set up the project"
 //   while it is not done or cancelled, else null), stories ({keys, counts
 //   by status, blocked}), released, log and setup (the ID of the
-//   project-level architecture doc titled Setup, else null). deliver/<slug> is created at HEAD, moved
-//   forward to it, kept ahead of it, or started again at HEAD where the two
-//   have diverged and gh lists a merged pull request whose head was its tip;
-//   else start refuses. A setup run, one with a setupTask, does nothing with
-//   git: branch, tip and lane are null and the checks empty, and the root may
+//   project-level architecture doc titled Setup, else null). deliver/<slug>
+//   is checked out in the delivery worktree, <stories dir>/_deliver, which
+//   start makes when it is missing, and nowhere else: checked out in another
+//   folder, start refuses, naming it. What has landed on it,
+//   refs/omni/landed/<slug>, is compared with HEAD: the branch is created at
+//   HEAD, moved forward to it (merge --ff-only in the delivery worktree),
+//   kept ahead of it, or started again at HEAD (reset --hard there) where the
+//   two have diverged and gh lists a merged pull request whose head was the
+//   landed commit; else start refuses. The landed ref moves with the branch,
+//   and the folder is left on the branch, at the landed commit, without what
+//   was uncommitted or never landed. A task in progress in the folder, the
+//   one .omni/task-<slug>.json names, is left alone: nothing moves, the log
+//   says which task is open, and list gives it first. A task that a run of
+//   another track left open in the folder is taken off that track's branch,
+//   as task-shelve does it. The first start after a run from before the
+//   delivery worktree clears what that run left: the lane worktree <stories
+//   dir>/_lane becomes the delivery worktree (git worktree move), the tip
+//   worktree <stories dir>/_tip and each task's worktree with nothing
+//   uncommitted are removed, one with uncommitted changes refuses the start,
+//   with its path, and each branch story/<key> kept for a task the run can
+//   take gets refs/omni/base/<key>: its merge-base with what has landed, or
+//   the tip a restart replaced, where .omni/replaced-<slug> lists one it
+//   holds. A setup run, one with a setupTask, does nothing with
+//   git: branch, tip and dir are null and the checks empty, and the root may
 //   be a folder with no repository. A folder without one and no setup task is
 //   refused, with the reason. A track whose open tasks wait, also through a
 //   chain, on open tasks of other tracks gets those tracks as units: each
@@ -117,19 +136,21 @@
 //   Each repository other than the
 //   root's gets what the root's does: its lock under the run's id, .omni/
 //   excluded, its stories folder, deliver/<slug of the start track>, its
-//   lane and its checks; and a tip worktree, <stories dir>/_tip, detached at
-//   that branch's tip. The body then has units ([{track, part, root, laneDir,
-//   branch, checks, tip, tipDir, tree}], tree whether that track has a
+//   delivery worktree and its checks. The body then has units ([{track, part,
+//   root, dir, branch, checks, tip, tree}], dir the delivery worktree of a
+//   repository of the unit's own, else null, tree whether that track has a
 //   behaviour tree of its own), and run.json slug and units ({[track]:
 //   {part, root, partDir, needs, checks, tip, base}}, needs the keys of the
 //   tasks the run builds there, base the branch checked out in that
 //   repository); a run of one track has neither
 // - list {}: waiting (the implemented and reviewed stories not blocked,
-//   each with key and status), pickable (those with a worktree from an
-//   earlier attempt first, then in the board's order: priority, then how
-//   many stories each one unblocks, then number). With units, both cover
-//   the tasks the run builds on their tracks too, the foreign ones first in
-//   each, and trackOf gives the track of each foreign key
+//   each with key and status), pickable (in the board's order: priority,
+//   then how many stories each one unblocks, then number), and, when a task
+//   is in progress in a delivery worktree, open (its key, one per
+//   repository): that task comes first in the list it is in. With units,
+//   both lists cover the tasks the run builds on their tracks too, the
+//   foreign ones first in each, and trackOf gives the track of each foreign
+//   key
 // - context {key}: key, status, blocked, attempt, clarified (whether the
 //   clarity cache has a hash of the story; a story version the old runner
 //   kept there is not a check of this workflow's), criteria (how many),
@@ -152,7 +173,7 @@
 // - setup-land {key}: key, head, files (how many paths of git ls-files it
 //   recorded, at most 200); the setup task's criteria ticked, its findings
 //   resolved, and done
-// - repo-open {}: branch, tip, lane, checks, base, setup (the ID of the
+// - repo-open {}: branch, tip, dir, checks, base, setup (the ID of the
 //   project-level Setup doc, or null), log; what start does with git in a
 //   run without a setup task, once the setup task has landed. run.json keeps
 //   the tip and the base
@@ -169,7 +190,9 @@
 //   write-back (test when left out) its write-back decision, written with the
 //   criterion's text from the board. An index the story has no criterion for
 //   is refused, and nothing is written
-// - files {key}: key, files (how many)
+// - files {key}: key, files (how many): what the task committed in the
+//   delivery worktree since its base, as its files_changed. Refused for a
+//   key that is not the task open there
 // - thread-open {title, body, key?, job?}: thread, and key when given. A
 //   body that names a job gets the end of its log. Only a question in a
 //   track without a behaviour tree opens one
@@ -179,11 +202,9 @@
 //   whichever the tree has first, records the decision "Asked on the
 //   behaviour tree: question <id> on node <node>. The task waits for the
 //   answer.", and blocks the task when block is true
-// - park {key}: key, attempt, removed; the task that failed its last try
-//   goes to the backlog, not blocked, its findings open, and its worktree is
-//   removed while its branch story/<key> stays, with the commits of its tries,
-//   for the next round to continue from (removed: true when the worktree is
-//   gone, also when it never had one); no thread
+// - park {key}: key, attempt; the task that failed its last try goes to the
+//   backlog, not blocked, its findings open; no thread. The board's half:
+//   task-shelve takes the commits of its tries off deliver/<slug>
 // - unblock-pass {}, retry-pass {} and clarity-pending {} cover the tasks the
 //   run builds on its units' tracks too, and give trackOf for the foreign
 //   keys among theirs
@@ -194,15 +215,6 @@
 // - retry-pass {tries}: retried (the keys of the tasks in the backlog, not
 //   blocked, with an open finding marked [attempt <n>], n at least tries (the
 //   round's limit, 5 when left out), whose open findings it resolved)
-// - worktree {key}: key, path, branch, created (true when the story starts on
-//   a branch of its own just cut, false when its branch has earlier work, such
-//   as the branch a parked task kept); moved (the folder it moved the
-//   worktree of story/<key> from, when that was not the story's folder);
-//   for a worktree found with another branch or a detached HEAD checked out,
-//   also head (that branch, null when detached), commits (those not on
-//   story/<key>, oldest first), back (true when it checked story/<key> out
-//   again, false when it left a worktree with work in progress as it was)
-//   and reason, what the implementer has to do about it
 // - sleep {seconds}: seconds
 // - clarity-pending {}: keys
 // - clarity-record {key}: key, hash. The hash leaves out what the run itself
@@ -212,7 +224,7 @@
 // - job-start {name, key?, cmd, cwd, limitMinutes?, waitSeconds?}: id, log.
 //   The command runs with OMNI_RUN set to the run, and OMNI_STORY to the key
 //   when given; in a run with units in repositories of their own, also with
-//   OMNI_PART_<PART>_ROOT, that repository's tip worktree, and
+//   OMNI_PART_<PART>_ROOT, that repository's delivery worktree, and
 //   OMNI_PART_<PART>_DIR, the part's folder in it, for each such unit's part
 //   (<PART> upper cased, every character but A-Z and 0-9 as _). With waitSeconds it then waits for the job as job-wait does,
 //   and its body has done too, and once done result
@@ -220,34 +232,15 @@
 // - job-kill {id}, or {start}, the opId of a job-start whose answer never
 //   came back: id (null when that start made no job), killed, done, and once
 //   done result
-// - lane-prepare {key}: key, outcome: ready with base and candidate;
-//   conflict with files and count; dirty with files and count (uncommitted
-//   changes, a rebase in progress or an index.lock in the story's worktree);
-//   wrong_branch with head (the branch checked out, null when detached) and
-//   commits (those not on story/<key>); missing or infra. Every outcome but
-//   ready and conflict has a reason. dirty and wrong_branch are the story's
-//   to fix, and count as an attempt; conflict does not; infra is not the
-//   story's.
-// - lane-clean {}: discarded and count: what it threw away
-// - lane-base {} and lane-reset {}: tip
-// - lane-candidate {candidate}: head; the lane worktree back at the candidate
-//   lane-prepare gave, without what an agent left there
-// - lane-land {key, base}: key, landed, with base, final, files
-//   (how many) and removed when landed, reason when refused, and inLane true
-//   when the lane worktree's state refused it (a branch checked out,
-//   uncommitted changes, a HEAD that does not descend from the base or hold
-//   the story); refused for deliver/<slug> checked out in the lane, it puts
-//   the branch back at the base and detaches the lane.
-//   In a repository other than the run root's, the tip worktree moves to the
-//   landed commit, and run.json's landing names the track and the repository
 // - task-open {key}: dir (the delivery worktree, <stories dir>/_deliver, with
 //   deliver/<slug> checked out, made when it is missing), base (the landed
 //   commit the task starts from, which .omni/task-<slug>.json keeps with its
 //   key) and restored (true when the commits a shelved task kept on
 //   story/<key> are on the branch again); also conflict true with files and
 //   count when those commits conflict with what landed since: the folder is
-//   then clean at base, and they stay on story/<key>. A task the record
-//   names already is resumed as the folder stands. Refused unless the folder
+//   then clean at base, and they stay on story/<key>. A commit that what
+//   landed since made empty is kept, empty. A task the record names already
+//   is resumed as the folder stands, with resumed true. Refused unless the folder
 //   is on deliver/<slug>, clean and at the landed commit, which
 //   refs/omni/landed/<slug> keeps: put at the branch's tip when it is missing
 // - task-ready {key}: key, outcome: ready with head (the commit to judge and
@@ -264,37 +257,43 @@
 //   changes
 // - work-back {}: head; the delivery folder on deliver/<slug> again, without
 //   what the check left in it
-// - work-clean {to}: discarded and count, what it threw away, and commits,
-//   how many it took off the branch: the delivery folder at to, which must
-//   descend from the landed commit, on deliver/<slug>
+// - work-clean {to?}: discarded and count, what it threw away, commits, how
+//   many it took off the branch, and head: the delivery folder at to, its
+//   own HEAD when left out, which must descend from the landed commit, on
+//   deliver/<slug>. Refused for the commit a task that is open started from:
+//   task-shelve takes a task's commits off
 // - task-land {key, head}: landed, with base and final when landed, reason
 //   when refused: unless the delivery folder is clean, on deliver/<slug> and
 //   at head, which descends from the landed commit.
-//   refs/omni/landed/<slug> moves to head, the task is done on the board and
-//   in run.json as lane-land does it, and story/<key> and
-//   refs/omni/base/<key> go
+//   refs/omni/landed/<slug> moves to head, the task is done on the board
+//   (its files recorded, its criteria ticked, its findings resolved) and in
+//   run.json's landings, where a foreign unit's names its track and its
+//   repository, and story/<key> and refs/omni/base/<key> go
 // - task-shelve {key}: shelved (how many commits story/<key> keeps),
 //   discarded and count (what was uncommitted, thrown away), and nothing
 //   true with reason for a key that is not the task open in the folder. The
 //   task's commits leave deliver/<slug> for story/<key>, with the commit
 //   they were made on in refs/omni/base/<key>, and the folder is back at
-//   that commit, on the branch and clean
+//   the landed commit, on the branch and clean
 // - tests-due {now?}: due, from, tip, done, open, why; whether the track's
 //   tests, written once at its end, are due: no task of the track open (or
-//   now), and deliver/<slug> moved since refs/omni/tests/<slug>. With a
-//   unit's track, the tasks are that track's, and the branch and the ref
-//   those of its repository
-// - tests-land {base}: landed, base, final, files, or landed false with
-//   reason, or nothing; the commits the track's test author made in the lane
-//   worktree land by the compare-and-swap from base, and
-//   refs/omni/tests/<slug> moves to what landed (to base, with nothing).
-//   In a repository other than the run root's, the tip worktree moves to
-//   what landed, and run.json's landing names the repository
+//   now), and something landed on deliver/<slug> since
+//   refs/omni/tests/<slug>; tip is the landed commit. With a unit's track,
+//   the tasks are that track's, and the refs those of its repository
+// - tests-land {}: landed, base, final, files, or landed false with reason,
+//   or nothing; the commits the track's test author made in the delivery
+//   worktree, on deliver/<slug>, land: refs/omni/landed/<slug> and
+//   refs/omni/tests/<slug> move to the folder's HEAD (the tests ref to the
+//   landed commit, with nothing), with no write to the board. Refused for a
+//   folder that is not on the branch, has uncommitted changes or a task
+//   open. In a repository other than the run root's, run.json's landing
+//   names the repository
 // - finish {report: {outcomes: [{key, outcome, detail?}], council: {settled,
 //   majority, asked}, journeys?: [line], notes?: [line], uncompared?: [{key,
 //   boards, reason}]}}: thread, posted, report, stopped, pr ({url, created}
 //   or null), pushed and why (why there is no pull request, else null). The
-//   only step that pushes: it pushes deliver/<slug> to the remote of the base
+//   only step that pushes: it pushes the landed commit, refs/omni/landed/<slug>,
+//   as deliver/<slug>, never the branch's tip, to the remote of the base
 //   branch, the one run.json keeps from the start, and opens the pull request
 //   into the base, or updates the open
 //   one, with the report as its text, whose second line names it or says why
@@ -314,19 +313,11 @@
 // thread, the report). Of a list of files or log lines an output gives at
 // most 20.
 //
-// The lane, story by story: lane-prepare; the checks as jobs in the lane
-// worktree; the verifier; lane-clean, for what it left behind; lane-land,
-// which refuses a lane worktree with uncommitted changes, and removes the
-// story's worktree and its branch once it has landed. When
-// lane-land refuses the lane for its state, lane-candidate puts it back at
-// the story as its checks and verifier found it, and the story lands from
-// that.
-//
-// The delivery folder, task by task, which no run uses yet: task-open; the
-// task's agents commit on deliver/<slug> there; task-ready; the checks as
-// jobs in the folder, with work-base and work-back around a check that runs
-// once more without the task; work-clean, for what they left behind;
-// task-land, or task-shelve for a task that ends any other way.
+// The delivery folder, task by task: task-open; the task's agents commit on
+// deliver/<slug> there; task-ready; the checks as jobs in the folder, with
+// work-base and work-back around a check that runs once more without the
+// task; work-back and work-clean, for what they left behind; task-land, or
+// task-shelve for a task that ends any other way.
 //
 // Left as they are:
 // - A job's command can leave members of its group running in the background
@@ -349,8 +340,7 @@
 // process the job started. A stopped job can leave behind what it started
 // outside its group, such as containers in a VM: cleaning those up is the
 // project's job, in its stack_up or a preflight.
-// OMNI_DELIVER_KILL_GRACE_MS and OMNI_DELIVER_REBASE_MS set that grace and the
-// lane's rebase limit, for tests.
+// OMNI_DELIVER_KILL_GRACE_MS sets that grace, for tests.
 
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -518,9 +508,10 @@ const runPathOf = (root, runId) => path.join(runDirOf(root, runId), 'run.json')
 // repository of a run has its own, under the slug of the run's start track.
 const restartedPathOf = (root, slug) => path.join(root, '.omni', `restarted-${slug}`)
 // .omni/replaced-<slug> lists every tip of deliver/<slug> that a restart
-// replaced, one per line, and is never emptied: a story branch cut before a
-// restart still holds commits that the merged pull request brought into the
-// new tip as other commits, in any later run.
+// replaced, one per line, as the runs from before the delivery worktree
+// wrote it: a branch story/<key> they cut before a restart still holds
+// commits that the merged pull request brought into the new tip as other
+// commits, and the first start after them reads it for that branch's base.
 const replacedPathOf = (root, slug) => path.join(root, '.omni', `replaced-${slug}`)
 const updateRun = (root, runId, change) => withLock(runPathOf(root, runId), () => {
   const info = change(readJson(runPathOf(root, runId)) || {})
@@ -817,10 +808,10 @@ const slugOf = (track) => track.toLowerCase().replace(/[^a-z0-9]/g, '-')
 // omni refuses a command without an agent identity: the helper acts as the
 // run's deliver agent.
 const identityOf = (runId) => ({ ...process.env, OMNI_RUN: runId, OMNI_ROLE: 'deliver' })
-// The story worktrees, the lane and the tip worktree of a repository live beside it.
+// The delivery worktree of a repository lives beside it, in its stories folder.
 const storiesDirOf = (root) => path.join(root, '..', `${path.basename(root)}-stories`)
 // The board of one track in one repository. root is the repository the
-// track's part lives in: git, the worktrees, the lane and omni's folder.
+// track's part lives in: git, the delivery worktree and omni's folder.
 // runRoot is the run's root, the start track's folder, which holds every run
 // file: the run's folder, its posts, the stories' link locks, clarity.json.
 // slug is the start track's, so that one run has one branch name in every
@@ -873,9 +864,9 @@ const boardOf = (root, runId, track, { runRoot = root, slug = slugOf(track) } = 
     if (!docs.has(id)) docs.set(id, tryRun('omni', ['doc', 'read', id], { cwd: root, env: identity }) ?? `(the doc ${id} could not be read)`)
     return docs.get(id)
   }
-  // foreign: a repository other than the run root's, which has a tip worktree.
+  // foreign: a repository other than the run root's.
   const foreign = real(root) !== real(runRoot)
-  return { root, runRoot, slug, foreign, runId, track, identity, git, storiesDir, lane: path.join(storiesDir, '_lane'), tipDir: path.join(storiesDir, '_tip'), branch, omni, listStories, readStory, write, post, linkAndBlock, docText, worktreeOf: (key) => path.join(storiesDir, key) }
+  return { root, runRoot, slug, foreign, runId, track, identity, git, storiesDir, branch, omni, listStories, readStory, write, post, linkAndBlock, docText }
 }
 
 // ---- the units of a run: the tracks it builds, each in its part's repository
@@ -920,18 +911,21 @@ const withTracks = (entries, keys) => {
   return Object.keys(trackOf).length ? { trackOf } : {}
 }
 // The variables a check gets for each foreign unit in a repository of its
-// own: OMNI_PART_<PART>_ROOT, the tip worktree of that repository, and
+// own: OMNI_PART_<PART>_ROOT, the delivery worktree of that repository, and
 // OMNI_PART_<PART>_DIR, the part's folder in it, <PART> the part's name upper
 // cased, with every other character than A-Z and 0-9 as _. So a check of the
-// start repository, such as its stack_up, runs the other parts' landed code.
+// start repository, such as its stack_up, runs the other parts' landed code:
+// a task that ends without landing leaves its folder at the landed commit
+// (task-shelve), so that is what the folder holds while a task of another
+// repository runs.
 const partEnv = (runRoot, info) => {
   const env = {}
   for (const unit of foreignUnits(info)) {
     if (!unit.part || real(unit.root) === real(runRoot)) continue
     const name = String(unit.part).toUpperCase().replace(/[^A-Z0-9]/g, '_')
-    const tip = path.join(storiesDirOf(unit.root), '_tip')
-    env[`OMNI_PART_${name}_ROOT`] = tip
-    env[`OMNI_PART_${name}_DIR`] = path.join(tip, unit.partDir || '')
+    const dir = path.join(storiesDirOf(unit.root), '_deliver')
+    env[`OMNI_PART_${name}_ROOT`] = dir
+    env[`OMNI_PART_${name}_DIR`] = path.join(dir, unit.partDir || '')
   }
   return env
 }
@@ -1066,30 +1060,6 @@ const indexLockIn = (dir) => {
   const at = (tryRun('git', ['-C', dir, 'rev-parse', '--git-path', 'index.lock']) || '').trim()
   return at && fs.existsSync(path.resolve(dir, at)) ? path.resolve(dir, at) : null
 }
-const listed = (items) => `${items.slice(0, LISTED).join('; ')}${items.length > LISTED ? '; and more' : ''}`
-// A story worktree found with another branch or a detached HEAD checked out,
-// where only story/<key> lands: that branch, its commits not on story/<key>,
-// oldest first, and what the implementer has to do. A clean one goes back on
-// story/<key> (back true), and the commits wait for a cherry-pick; one with a
-// rebase in progress, an index.lock or uncommitted changes is the
-// implementer's to sort out, and stays as it is.
-const awayFrom = (b, wt, key) => {
-  const branch = `story/${key}`
-  const head = headRef(wt).replace(/^refs\/heads\//, '') || null
-  const what = head ? `the branch ${head}` : `a detached HEAD at ${short(b.git(['-C', wt, 'rev-parse', 'HEAD']).trim())}`
-  const rebasing = rebasingIn(wt)
-  // A rebase has HEAD on the commits it replays: those are not the story's to pick.
-  const commits = rebasing === null ? (tryRun('git', ['-C', wt, 'log', '--reverse', '--format=%h %s', `refs/heads/${branch}..HEAD`]) || '').split('\n').filter(Boolean) : []
-  const these = `${commits.length} commit${commits.length === 1 ? '' : 's'} not on ${branch}`
-  const lock = indexLockIn(wt)
-  const files = changedFiles(wt)
-  const found = { head, commits: commits.slice(0, LISTED) }
-  if (rebasing === null && !lock && !files.length) return { ...found, back: true, reason: `${wt} had ${what} checked out, not ${branch}, which is what lands: the workflow checked ${branch} out again.${commits.length ? ` Bring over its ${these} with git cherry-pick, oldest first: ${listed(commits)}.` : ''}` }
-  const state = rebasing !== null ? `a rebase${rebasing ? ` of ${rebasing.replace(/^refs\/heads\//, '')}` : ''} in progress` : lock ? `${lock}, which a git command that was stopped left` : `uncommitted changes in ${files.length} file${files.length === 1 ? '' : 's'} (${listed(files)})`
-  const first = rebasing !== null ? 'finish the rebase or abort it' : lock ? 'remove the index.lock once no git command runs there' : 'commit or stash the changes'
-  return { ...found, back: false, reason: `${wt} has ${what} checked out, not ${branch}, which is what lands, with ${state}, so the workflow left it as it is: ${first}, check ${branch} out${commits.length ? `, bring over the ${these} with git cherry-pick, oldest first (${listed(commits)})` : ''}, and commit the story's work there.` }
-}
-
 // The worktrees git has registered, each with its path, the ref it has
 // checked out ('' when detached) and whether it is locked.
 const worktreesOf = (root) => (tryRun('git', ['-C', root, 'worktree', 'list', '--porcelain']) || '').split('\n\n').map((entry) => {
@@ -1098,96 +1068,14 @@ const worktreesOf = (root) => (tryRun('git', ['-C', root, 'worktree', 'list', '-
   const where = at('worktree')
   return where ? { path: where.slice(9), ref: (at('branch') || '').slice(7), locked: Boolean(at('locked')) } : null
 }).filter(Boolean)
-// What an older run left of a story's worktree, so that git worktree add does
-// not stop on it with "is already used by worktree at" or "a missing but
-// locked worktree": a registration of the story's folder, or of another one
-// with story/<key> checked out, whose folder is gone is unlocked and pruned;
-// with the story's folder gone, a worktree of story/<key> in another folder,
-// such as the stories folder of a checkout that was moved, is moved to the
-// story's folder, with its commits and what it left uncommitted, and gives
-// the folder it was in. A registered folder that is there is the worktree
-// step's to keep or refuse, as before.
-const reconcileWorktree = (b, wt, branch) => {
-  const ref = `refs/heads/${branch}`
-  const its = worktreesOf(b.root).filter((w) => w.ref === ref || real(w.path) === real(wt))
-  const gone = its.filter((w) => !fs.existsSync(w.path))
-  for (const w of gone) if (w.locked) tryRun('git', ['-C', b.root, 'worktree', 'unlock', w.path])
-  if (gone.length) tryRun('git', ['-C', b.root, 'worktree', 'prune'])
-  if (fs.existsSync(wt)) return null
-  const elsewhere = its.find((w) => w.ref === ref && fs.existsSync(w.path) && real(w.path) !== real(wt))
-  if (!elsewhere) return null
-  fs.mkdirSync(b.storiesDir, { recursive: true })
-  b.git(['worktree', 'move', elsewhere.path, wt])
-  return elsewhere.path
-}
-
-// ---- the lane --------------------------------------------------------------
-// One story at a time is tested in the lane worktree, detached, and lands on
-// deliver/<slug> by a compare-and-swap of the branch.
-// A rebase replays each of the story's commits with the checkout's hooks, so
-// it gets longer than a call. One that runs past this is the
-// infrastructure's trouble, not a conflict.
-const REBASE_MS = 5 * 60000
-const rebaseMs = () => delay(Number(process.env.OMNI_DELIVER_REBASE_MS) || REBASE_MS)
+// ---- landing ---------------------------------------------------------------
 const tipOf = (b) => b.git(['rev-parse', `refs/heads/${b.branch}`]).trim()
 // Where tests-land records the commit the track's tests were written up to,
 // and the key a landing of them has in run.json.
 const testsRefOf = (b) => `refs/omni/tests/${b.slug}`
 const TRACK_TESTS = 'track-tests'
-// A worktree of the repository, clean and detached at rev; made when it is
-// missing: the lane worktree, or the tip worktree.
-const detachedAt = (b, dir, rev, what) => {
-  if (!fs.existsSync(dir)) {
-    tryRun('git', ['-C', b.root, 'worktree', 'prune'])
-    fs.mkdirSync(b.storiesDir, { recursive: true })
-    b.git(['worktree', 'add', '-q', '--detach', dir, rev])
-    return
-  }
-  if (!isWorktree(b.root, dir)) throw new Error(`${dir} is not a worktree of ${b.root}, so it cannot be the ${what} worktree; move it away`)
-  cleanTree(b, dir)
-  b.git(['-C', dir, 'checkout', '-q', '--detach', rev])
-}
-const laneAt = (b, rev) => detachedAt(b, b.lane, rev, 'lane')
-// A repository other than the run root's has a tip worktree, <stories
-// dir>/_tip, detached at the tip of its deliver/<slug>: made at the start and
-// moved by every landing there. The checks of the run reach the landed code
-// of that repository's parts there (partEnv), while its lane holds a story.
-const tipAt = (b, rev) => detachedAt(b, b.tipDir, rev, 'tip')
-const laneToTip = (b) => {
-  const tip = tipOf(b)
-  laneAt(b, tip)
-  return { tip }
-}
-// A landed story's worktree leaves git at once, by a rename that takes no
-// time, and its files go in the background: a build folder can take minutes
-// to delete, past a courier's Bash call. A worktree that cannot be moved
-// stays, and says so: the story has landed all the same. So does a folder in
-// its place that is not the story's own worktree of this checkout on
-// story/<key>, and the branch with it. whatever: the worktree goes whatever
-// it has checked out, and branch false keeps story/<key>: both for a parked
-// task, whose next round continues on its branch.
-const removeWorktree = (b, key, whatever = false, branch = true) => {
-  const wt = b.worktreeOf(key)
-  if (fs.existsSync(wt)) {
-    if (!isWorktree(b.root, wt) || !ownTree(wt) || (!whatever && headRef(wt) !== `refs/heads/story/${key}`)) return false
-    try {
-      const bin = path.join(b.storiesDir, '_trash')
-      fs.mkdirSync(bin, { recursive: true })
-      const trash = fs.mkdtempSync(path.join(bin, `${key}-`))
-      fs.renameSync(wt, path.join(trash, key))
-      const rm = spawn('rm', ['-rf', trash], { detached: true, stdio: 'ignore' })
-      rm.on('error', () => {})
-      rm.unref()
-    } catch {
-      return false
-    }
-  }
-  tryRun('git', ['-C', b.root, 'worktree', 'prune'])
-  if (branch) tryRun('git', ['-C', b.root, 'branch', '-D', `story/${key}`])
-  return !fs.existsSync(wt)
-}
-// What a landing writes once its commit is in place, for lane-land and
-// task-land: run.json's landing, with its base and final commit (a foreign
+// What a landing writes once its commit is in place, for task-land:
+// run.json's landing, with its base and final commit (a foreign
 // unit's names its track and its repository), and the story done on the
 // board: its files recorded, its criteria ticked (a human check pending),
 // its open findings resolved. A repeat writes only what the first try did
@@ -1211,12 +1099,15 @@ const recordLanding = (b, key, base, final) => {
 // Tasks are built one at a time, so one working folder per repository is
 // enough: the delivery worktree <stories dir>/_deliver, with deliver/<slug>
 // checked out. A task's work is the next commits on that branch in that
-// folder: no worktree per task, no lane, no rebase. While a task is in
+// folder: no worktree per task and no rebase. While a task is in
 // progress the branch's tip is that task's, so what has landed is kept in a
 // ref of its own, refs/omni/landed/<slug>, beside refs/omni/tests/<slug>:
 // task-land moves it. A branch from before the ref has landed what its tip
 // holds, and task-open puts the ref there before the first task moves the tip.
 const workOf = (b) => path.join(b.storiesDir, '_deliver')
+// Bringing a shelved task's commits back makes each one again, with the
+// checkout's hooks, so it gets longer than a call.
+const PICK_MS = 5 * 60000
 // The commit a ref or a revision names, '' when the repository has none.
 const revOf = (root, rev) => (tryRun('git', ['-C', root, 'rev-parse', '--verify', '--quiet', rev]) || '').trim()
 const landedRefOf = (b) => `refs/omni/landed/${b.slug}`
@@ -1281,7 +1172,7 @@ const ATTEMPT = /^\[attempt (\d+)\] ?/
 const triesOf = (n) => (Number.isInteger(n) && n > 0 ? n : 5)
 const attemptOf = (story) => (story.findings || []).filter((f) => !f.resolved).reduce((n, f) => Math.max(n, Number((String(f.text).match(ATTEMPT) || [])[1] || 0)), 0)
 // The open findings by attempt, with their numbers taken off, those that
-// used no attempt (a rebase conflict) apart, and the resolved ones of the
+// used no attempt (kept commits that conflict with what landed) apart, and the resolved ones of the
 // attempts before the human's latest answers, one group per attempt in the
 // order they came: an attempt number that comes again after an answer starts
 // a new group. The exhaustion thread gives them whole: it is posted from the
@@ -1304,8 +1195,8 @@ const findingsOf = (story) => {
   const findings = [...byAttempt.keys()].sort((a, c) => a - c).map((n) => ({ attempt: n, findings: byAttempt.get(n) }))
   return { findings, uncounted, earlier }
 }
-// A criterion that names a test is a test obligation, which the lane's test
-// author owns. Clarity names it by index, and the obligations step records
+// A criterion that names a test is a test obligation, which the track's test
+// author owns. The choice's wording is the one the boards already hold. Clarity names it by index, and the obligations step records
 // it as a decision with this question and choice, from the criterion's text
 // on the board, so that no copy of the text can miss the match below. A
 // story clarity has checked has its obligations from those decisions alone.
@@ -1427,8 +1318,7 @@ const took = (ms) => {
 const STAGES = ['implementing', 'review', 'testing']
 // How long each story took: from its first step to its last; in each stage,
 // from a claim the board took to the story's last step before its next one,
-// which takes in the agents between them; in its rebases, which lane-prepare
-// times apart from the lane's checkout; and in its jobs, by name in order. A
+// which takes in the agents between them; and in its jobs, by name in order. A
 // count after a time says how many there were. A rework is the claim of a
 // story's next try, for implementing: the script sends it in place of a
 // claim, and its payload names no stage.
@@ -1439,7 +1329,7 @@ const timingTable = (records, jobs) => {
   const keys = [...new Set([...keyed.map((r) => r.key), ...ended.map((j) => j.key)])]
   if (keys.length === 0) return '- none'
   const names = [...new Set(ended.map((j) => j.name))].sort()
-  const columns = [...STAGES, 'rebase', ...names.map((n) => `job ${n}`)]
+  const columns = [...STAGES, ...names.map((n) => `job ${n}`)]
   const add = (times, column, ms) => {
     const [sum, n] = times.get(column) || [0, 0]
     times.set(column, [sum + ms, n + 1])
@@ -1456,7 +1346,6 @@ const timingTable = (records, jobs) => {
         close()
         open = { stage: r.step === 'rework' ? 'implementing' : r.stage, from: at(r.started), to: at(r.ended) }
       } else if (open) open.to = Math.max(open.to, at(r.ended))
-      if (r.step === 'rebase') add(times, 'rebase', r.ms)
     }
     close()
     for (const j of theirs) add(times, `job ${j.name}`, j.result.durationMs)
@@ -1466,8 +1355,8 @@ const timingTable = (records, jobs) => {
     })
     return `| ${key} | ${took(Math.max(...spans.map((s) => s[1])) - Math.min(...spans.map((s) => s[0])))} | ${cells.join(' | ')} |`
   })
-  const head = ['Story', 'Total', ...STAGES, 'rebase', ...names]
-  return [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows, '', 'A time with (n) after it adds up n of them: claims of the stage, rebases, or runs of the job.'].join('\n')
+  const head = ['Story', 'Total', ...STAGES, ...names]
+  return [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows, '', 'A time with (n) after it adds up n of them: claims of the stage, or runs of the job.'].join('\n')
 }
 // A text cut to n characters at most, ending in … when it was cut.
 const cut = (text, n) => (text.length > n ? `${text.slice(0, n - 1)}…` : text)
@@ -1599,10 +1488,10 @@ const reportText = (b, info, report) => {
 }
 
 // ---- the pull request ------------------------------------------------------
-// finish is the only step that pushes: the track's branch to the remote of
-// the base branch, the one checked out in the root at the run's start, and
-// one pull request from it into the base, with the report as its text. It
-// merges nothing.
+// finish is the only step that pushes: the landed commit of the track's
+// branch, as that branch, to the remote of the base branch, the one checked
+// out in the root at the run's start, and one pull request from it into the
+// base, with the report as its text. It merges nothing.
 const PUSH_MS = 5 * 60000
 const NO_BRANCH = 'the track has no branch yet'
 const PR_MAX = 60000
@@ -1662,13 +1551,13 @@ const prPlan = (b, tip, stored) => {
     if (e && e.code === 'ENOENT') return { why: 'the gh command is not installed' }
     return { why: `gh cannot list pull requests on ${remote}: ${firstLine(e)}` }
   }
-  const ahead = (tryRun('git', ['-C', b.root, 'rev-list', '--count', `refs/heads/${base}..refs/heads/${b.branch}`]) || '0').trim()
+  const ahead = (tryRun('git', ['-C', b.root, 'rev-list', '--count', `refs/heads/${base}..${landedOf(b)}`]) || '0').trim()
   if (ahead === '0') return { why: `${b.branch} holds nothing that ${base} lacks` }
   return { base, remote, repo, open: Array.isArray(open) && open.length ? open[0] : null }
 }
-// Pushes the track's branch and opens its pull request, titled title, or
-// says why not: {pr: {url, created} | null, pushed, why}. A failure is the
-// answer's why, never a throw.
+// Pushes what has landed on the track's branch and opens its pull request,
+// titled title, or says why not: {pr: {url, created} | null, pushed, why}. A
+// failure is the answer's why, never a throw.
 const pullRequest = (b, tip, base, body, title) => {
   let plan
   try {
@@ -1684,8 +1573,11 @@ const pullRequest = (b, tip, base, body, title) => {
   // push expects no branch there instead.
   const leaseFile = restartedPathOf(b.root, b.slug)
   const restarted = (readText(leaseFile) || '').trim()
-  // Never tags, whatever the user's push.followTags says.
-  const push = (lease) => run('git', ['-C', b.root, 'push', '--no-follow-tags', ...(lease === undefined ? [] : [`--force-with-lease=${ref}:${lease}`]), plan.remote, `${ref}:${ref}`], { timeout: PUSH_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })
+  // What is pushed is the landed commit, not the branch's tip: the commits of
+  // a task that is open, or that could not be taken off the branch, stay
+  // here. Never tags, whatever the user's push.followTags says.
+  const landed = revOf(b.root, landedRefOf(b)) ? landedRefOf(b) : ref
+  const push = (lease) => run('git', ['-C', b.root, 'push', '--no-follow-tags', ...(lease === undefined ? [] : [`--force-with-lease=${ref}:${lease}`]), plan.remote, `${landed}:${ref}`], { timeout: PUSH_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })
   const pushFailed = (e) => ({ pr: null, pushed: false, why: e && e.timedOut ? 'the push ran past 5 minutes' : pushLine(e) })
   try {
     push(restarted || undefined)
@@ -1743,34 +1635,46 @@ const openThread = (b, p, marker, mark) => {
 
 // ---- the steps of a run ----------------------------------------------------
 const STEPS = {
-  // The pickable stories that still have a worktree from an earlier attempt
-  // come first, so that work begun is finished first; the board gives the
-  // order besides: priority, then how many open stories each one unblocks,
-  // then number. Of the other stories, only those the script takes up where
-  // they wait, implemented or reviewed and not blocked, as key and status: a
-  // track's stories only grow. A waiting story has no holder. A run with
-  // foreign units lists each of their tracks too, only the tasks it builds
-  // there, and gives trackOf, the track of each foreign key: the foreign
-  // tasks come first, since the start track's wait on them, each list in the
-  // board's order, and those with a worktree before all.
+  // The pickable stories in the board's order: priority, then how many open
+  // stories each one unblocks, then number. Of the other stories, only those
+  // the script takes up where they wait, implemented or reviewed and not
+  // blocked, as key and status: a track's stories only grow. A waiting story
+  // has no holder. The task in progress in the delivery folder, the one its
+  // record names, which a run that died left there, comes first in the list
+  // it is in, and open gives its key, listed or not: the script takes it up
+  // first, or has its work taken off the branch before another task starts.
+  // A run with foreign units lists each of their tracks too, only the tasks
+  // it builds there, and gives trackOf, the track of each foreign key: the
+  // foreign tasks come first, since the start track's wait on them, each list
+  // in the board's order, and those in progress before all. A task in
+  // progress is its track's whose board has it, else the first track's of its
+  // repository.
   list: (b, p, { info }) => {
-    const one = (board, keep) => {
-      const waiting = board.listStories().filter((s) => (s.status === 'implemented' || s.status === 'reviewed') && !s.blocked && keep(s)).map((s) => ({ key: s.key, status: s.status }))
-      const keys = pickableKeys(board).filter((key) => keep({ key }))
-      const trees = new Set((tryRun('git', ['-C', board.root, 'worktree', 'list', '--porcelain']) || '').split('\n').filter((l) => l.startsWith('worktree ')).map((l) => real(l.slice(9))))
-      const kept = keys.filter((key) => trees.has(real(board.worktreeOf(key))))
-      return { waiting, kept, rest: keys.filter((key) => !kept.includes(key)) }
+    const one = (board, keep, track = null) => {
+      const stories = board.listStories()
+      return {
+        track,
+        root: real(board.root),
+        task: (readJson(taskPathOf(board)) || {}).key,
+        has: (key) => stories.some((s) => s.key === key),
+        waiting: stories.filter((s) => (s.status === 'implemented' || s.status === 'reviewed') && !s.blocked && keep(s)).map((s) => ({ key: s.key, status: s.status })),
+        pickable: pickableKeys(board).filter((key) => keep({ key })),
+      }
     }
-    const mine = one(b, () => true)
-    const others = foreignBoards(b, info).map(({ unit, board }) => ({ track: unit.track, ...one(board, needed(unit)) }))
-    if (!others.length) return { waiting: mine.waiting, pickable: [...mine.kept, ...mine.rest] }
+    const all = [one(b, () => true), ...foreignBoards(b, info).map(({ unit, board }) => one(board, needed(unit), unit.track))]
+    const open = all.filter((o, i) => o.task && all.findIndex((x) => x.root === o.root) === i).map((o) => ({ key: o.task, track: (all.find((x) => x.root === o.root && x.has(o.task)) || o).track }))
+    const first = (items, keyOf) => [...items.filter((x) => open.some((o) => o.key === keyOf(x))), ...items.filter((x) => !open.some((o) => o.key === keyOf(x)))]
+    const [mine, ...others] = all
+    const body = {
+      waiting: first([...others.flatMap((o) => o.waiting), ...mine.waiting], (w) => w.key),
+      pickable: first([...others.flatMap((o) => o.pickable), ...mine.pickable], (key) => key),
+      ...(open.length ? { open: open.map((o) => o.key) } : {}),
+    }
+    if (!others.length) return body
     const trackOf = {}
-    for (const o of others) for (const key of [...o.waiting.map((w) => w.key), ...o.kept, ...o.rest]) trackOf[key] = o.track
-    return {
-      waiting: [...others.flatMap((o) => o.waiting), ...mine.waiting],
-      pickable: [...others.flatMap((o) => o.kept), ...mine.kept, ...others.flatMap((o) => o.rest), ...mine.rest],
-      trackOf,
-    }
+    for (const o of others) for (const key of [...o.waiting.map((w) => w.key), ...o.pickable]) trackOf[key] = o.track
+    for (const o of open) if (o.track) trackOf[o.key] = o.track
+    return { ...body, trackOf }
   },
 
   // The facts the script decides by, and no text of the story: a courier
@@ -1891,27 +1795,21 @@ const STEPS = {
   })(),
 
   // What start does with git in a run without a setup task, once the setup
-  // task has landed: deliver/<slug> at HEAD, the checks, the lane worktree.
-  // The checks go into run.json under those checks-set gave the run, and so
-  // does the branch checked out, as the run's base: a setup run's start did
-  // nothing with git, and the setup task may have made the repository since.
+  // task has landed: deliver/<slug> at HEAD, the checks, the delivery
+  // worktree. The checks go into run.json under those checks-set gave the
+  // run, and so does the branch checked out, as the run's base: a setup run's
+  // start did nothing with git, and the setup task may have made the
+  // repository since.
   'repo-open': (b) => {
     if (!ownTree(b.root)) return { ok: false, error: `${b.root} is not a git repository`, retry: false }
     if (!hasRepo(b.root)) return { ok: false, error: `${b.root} has no commit to start the track's branch from`, retry: false }
     const log = []
     const plan = repoPlan(b)
     if (plan.ok === false) return { ...plan, retry: plan.retry === true }
-    let tip
-    try {
-      tip = branchAt(b, plan, log)
-    } catch (e) {
-      if (e.refused) return { ok: false, error: e.message, retry: false }
-      throw e
-    }
-    laneAtStart(b, tip)
+    const tip = branchAt(b, plan, log, b.listStories().map((s) => s.key))
     const base = baseOf(b.root)
     const { checks } = updateRun(b.runRoot, b.runId, (info) => ({ ...info, tip, base, checks: checksOf(plan.checks, info.set) }))
-    return { branch: b.branch, tip, lane: b.lane, checks, base, setup: setupDocOf(b), log }
+    return { branch: b.branch, tip, dir: workOf(b), checks, base, setup: setupDocOf(b), log }
   },
 
   claim: stateWrite('claim', ['stage'], (p) => ['--stage', p.stage], (s, p, b) => s.status === p.stage && !!s.holder && s.holder.run === b.runId),
@@ -1931,8 +1829,8 @@ const STEPS = {
   unblock: stateWrite('unblock', [], () => [], (s) => !s.blocked),
 
   // The findings of a failed attempt get its number, one past the attempts the
-  // story has used; a failure that uses no attempt (counts false: a rebase
-  // conflict, the infrastructure) gets none. An attempt that counts leaves at
+  // story has used; a failure that uses no attempt (counts false: kept
+  // commits that conflict with what landed since) gets none. An attempt that counts leaves at
   // least one finding, else the budget would not see it. The first try fixes
   // the number, so that a repeat finds what that try wrote and writes only
   // the rest, instead of counting the attempt twice. A finding that names a
@@ -1999,14 +1897,15 @@ const STEPS = {
     return { key: p.key, recorded }
   })(),
 
-  // What the story's branch changed since it left deliver/<slug> becomes its
-  // files_changed, by which the board keeps stories on the same files apart.
-  // -z gives each path as it is, where git otherwise quotes one that is not
-  // ASCII.
-  files: (b, p) => missing(p, 'key') || (() => {
-    const wt = b.worktreeOf(p.key)
-    if (!fs.existsSync(wt)) return { ok: false, error: `no worktree ${wt}` }
-    const paths = b.git(['-C', wt, '-c', 'core.quotePath=false', 'diff', '--name-only', '-z', `refs/heads/${b.branch}...HEAD`]).split('\0').filter(Boolean)
+  // What the task committed in the delivery folder since the landed commit
+  // it started from becomes its files_changed, by which the board keeps
+  // stories on the same files apart. -z gives each path as it is, where git
+  // otherwise quotes one that is not ASCII.
+  files: (b, p) => missing(p, 'key') || noWork(b) || (() => {
+    const dir = workOf(b)
+    const record = readJson(taskPathOf(b))
+    if (!record || record.key !== p.key) return { ok: false, error: `${p.key} is not the task open in ${dir}${record ? `, ${record.key} is` : ''}: task-open opens it` }
+    const paths = b.git(['-C', dir, '-c', 'core.quotePath=false', 'diff', '--name-only', '-z', `${record.base}..HEAD`]).split('\0').filter(Boolean)
     if (paths.length) b.write('files', p.key, paths)
     return { key: p.key, files: paths.length }
   })(),
@@ -2059,18 +1958,17 @@ const STEPS = {
   })(),
 
   // A task that failed its last try is left in the backlog, not blocked,
-  // with its findings open, and its worktree is removed: no thread, the next
-  // run retries it. Its branch story/<key> stays, with the commits of its
-  // tries, and the next round's worktree is made on it again. A repeat does
-  // only what the first try did not.
+  // with its findings open: no thread, the next run retries it. This is the
+  // board's half: task-shelve, which the script sends after it, takes the
+  // commits of its tries off deliver/<slug> and keeps them on story/<key>,
+  // for the next round to continue from. A repeat does only what the first
+  // try did not.
   park: (b, p) => missing(p, 'key') || (() => {
     const story = b.readStory(p.key)
     const attempt = attemptOf(story)
     if (story.status !== 'backlog') b.write('move', p.key, ['--to', 'backlog'])
     if (story.blocked) b.write('unblock', p.key, [])
-    // A root that is no repository of its own, as a setup task can leave it,
-    // has no worktree to remove, and git there would work in one around it.
-    return { key: p.key, attempt, removed: ownTree(b.root) ? removeWorktree(b, p.key, true, false) : true }
+    return { key: p.key, attempt }
   })(),
 
   // A blocked story whose linked threads all have a conclusion gets each
@@ -2162,61 +2060,6 @@ const STEPS = {
     }
     return { retried, ...withTracks(entries, retried) }
   },
-
-  // A new worktree starts at the tip of deliver/<slug>, what the lane last
-  // landed, on a new branch story/<key>. A branch story/<key> without its
-  // worktree keeps its work: the worktree is made again on it. An existing
-  // worktree is kept, with what earlier attempts committed and left in it,
-  // when it is a worktree of the checkout on story/<key>. One that an
-  // implementer left with another branch or a detached HEAD checked out is
-  // the implementer's next attempt to put right: a clean one goes back on
-  // story/<key>, and one with work in progress stays as it is, and the body
-  // says what to do (awayFrom). Any other folder in its place is an error.
-  // The marker says what was there before the first try, so that a repeat
-  // answers as the first try would have, and holds the switch back before it
-  // is made, so that a repeat carries it on. A worktree the first try was
-  // still making counts only when it is clean and on story/<key>, since a
-  // checkout that was killed leaves one with most of its files missing; else
-  // it is removed and made again. What an older run left registered of the
-  // story's worktree is reconciled first (reconcileWorktree), so that a
-  // parked task's kept branch gets its worktree again.
-  worktree: (b, p, { marker, mark }) => missing(p, 'key') || (() => {
-    const wt = b.worktreeOf(p.key)
-    const branch = `story/${p.key}`
-    const moved = reconcileWorktree(b, wt, branch)
-    const known = marker && typeof marker.existed === 'boolean'
-    const { existed, fresh } = known ? marker : { existed: fs.existsSync(wt), fresh: !hasBranch(b.root, branch) }
-    if (!known) mark({ existed, fresh })
-    const onBranch = () => isWorktree(b.root, wt) && ownTree(wt) && headRef(wt) === `refs/heads/${branch}`
-    const clean = () => { try { return changedFiles(wt).length === 0 } catch { return false } }
-    if (fs.existsSync(wt) && !existed && isWorktree(b.root, wt) && !(onBranch() && clean())) {
-      // -f twice: git keeps a worktree it was making locked.
-      tryRun('git', ['-C', b.root, 'worktree', 'remove', '--force', '--force', wt])
-      if (fs.existsSync(wt)) return { ok: false, error: `${wt}, a worktree the first try was making, could not be removed; move it away` }
-    }
-    if (fs.existsSync(wt)) {
-      const body = { key: p.key, path: wt, branch, created: fresh, ...(moved ? { moved } : {}) }
-      // The worktree was clean before the switch, so what is uncommitted
-      // after one that was cut off is that switch's own.
-      if (marker && marker.away) {
-        if (headRef(wt) !== `refs/heads/${branch}`) b.git(['-C', wt, 'checkout', '-q', '-f', branch])
-        return { ...body, ...marker.away }
-      }
-      if (onBranch()) return body
-      if (!isWorktree(b.root, wt) || !ownTree(wt) || !hasBranch(b.root, branch)) return { ok: false, error: `${wt} is not a worktree of ${b.root} on ${branch}; move it away` }
-      const away = awayFrom(b, wt, p.key)
-      if (away.back) {
-        mark({ away })
-        b.git(['-C', wt, 'checkout', '-q', branch])
-      }
-      return { ...body, ...away }
-    }
-    tryRun('git', ['-C', b.root, 'worktree', 'prune'])
-    fs.mkdirSync(b.storiesDir, { recursive: true })
-    if (hasBranch(b.root, branch)) b.git(['worktree', 'add', wt, branch])
-    else b.git(['worktree', 'add', wt, '-b', branch, tipOf(b)])
-    return { key: p.key, path: wt, branch, created: fresh }
-  })(),
 
   // The wait between retries: the script has no clock.
   sleep: async (b, p) => {
@@ -2333,162 +2176,8 @@ const STEPS = {
     return { id, killed, done: !!result, ...(result ? { result } : {}) }
   },
 
-  // Rebases story/<key> onto the tip of deliver/<slug> in the story's
-  // worktree, then checks the story's tip out, detached, in a clean lane
-  // worktree. Git runs only in the story's own worktree of this checkout, on
-  // story/<key>: in a folder that lost its .git file, git works in a
-  // repository around it, whose rebase an abort would undo. Outcomes, not
-  // errors, first those found before the rebase: a story without its
-  // worktree or branch, or a folder that is not its worktree (missing); what
-  // the implementer left half done in the story's own worktree (dirty), which
-  // is the story's to finish: a rebase in progress, but for this op's own,
-  // which a try that was cut off left half done and the repeat undoes, an
-  // index.lock, or uncommitted changes, on whatever branch, since only a
-  // clean worktree goes back on story/<key> by itself (the worktree step);
-  // another branch or a detached HEAD checked out (wrong_branch), whose
-  // commits would not land. Then the rebase: unmerged paths are a conflict,
-  // after which the rebase is undone and their files come back; a rebase past
-  // its limit, or one that failed any other way, on a hook or a lock outside
-  // the story's worktree, is infra, with git's message.
-  'lane-prepare': (b, p, { marker }) => missing(p, 'key') || (() => {
-    const wt = b.worktreeOf(p.key)
-    const branch = `story/${p.key}`
-    const ref = `refs/heads/${branch}`
-    const outcome = (name, fields) => ({ key: p.key, outcome: name, ...fields })
-    if (!fs.existsSync(wt)) return outcome('missing', { reason: `no worktree ${wt}` })
-    if (!hasBranch(b.root, branch)) return outcome('missing', { reason: `no branch ${branch}` })
-    if (!isWorktree(b.root, wt) || !ownTree(wt)) return outcome('missing', { reason: `${wt} is not a worktree of ${b.root} of its own, so git does nothing in it` })
-    if (marker && rebasingIn(wt) === ref) tryRun('git', ['-C', wt, 'rebase', '--abort'])
-    const dirty = changedFiles(wt)
-    const left = { files: dirty.slice(0, LISTED), count: dirty.length }
-    const rebasing = rebasingIn(wt)
-    if (rebasing !== null) return outcome('dirty', { ...left, reason: `a rebase${rebasing ? ` of ${rebasing.replace(/^refs\/heads\//, '')}` : ''} is in progress in ${wt}: finish it or abort it, and commit the story's work on ${branch}` })
-    const lock = indexLockIn(wt)
-    if (lock) return outcome('dirty', { ...left, reason: `${wt} has ${lock}, which a git command that was stopped left, and every git command there that writes fails on it: remove it once no git command runs there` })
-    if (dirty.length) return outcome('dirty', { ...left, reason: `${wt} has uncommitted changes in ${dirty.length} file${dirty.length === 1 ? '' : 's'}, which would not land: commit or discard them` })
-    const head = headRef(wt)
-    if (head !== ref) {
-      const commits = (tryRun('git', ['-C', wt, 'log', '--format=%h %s', `${ref}..HEAD`]) || '').split('\n').filter(Boolean)
-      const name = head ? head.replace(/^refs\/heads\//, '') : null
-      const what = name ? `the branch ${name} checked out` : `a detached HEAD at ${short(b.git(['-C', wt, 'rev-parse', 'HEAD']).trim())}`
-      const lost = commits.length ? `, so its ${commits.length} commit${commits.length === 1 ? '' : 's'} not on ${branch} would be lost (${commits.slice(0, 3).join('; ')}${commits.length > 3 ? '; and more' : ''})` : ''
-      return outcome('wrong_branch', { head: name, commits: commits.slice(0, LISTED), reason: `${wt} has ${what}, not ${branch}: only ${branch} lands${lost}. Commit on ${branch}` })
-    }
-    const base = tipOf(b)
-    // A story cut from deliver/<slug> before a restart forked from a line that
-    // the merged pull request brought into the tip as other commits: only the
-    // story's own commits, after that fork, are moved onto the tip. With
-    // several restarts, the newest fork the tip lacks.
-    const forks = (readText(replacedPathOf(b.root, b.slug)) || '').split('\n').map((l) => l.trim()).filter(Boolean)
-      .map((old) => (tryRun('git', ['-C', b.root, 'merge-base', ref, old]) || '').trim())
-      .filter((at) => at && !isAncestorIn(b.root, at, base))
-    const fork = forks.find((at) => forks.every((other) => isAncestorIn(b.root, other, at)))
-    // The rebase is timed apart from the step, whose lane checkout can take
-    // longer than the rebase itself.
-    const began = new Date()
-    let failed = null
-    try {
-      b.git(['-C', wt, 'rebase', '-q', ...(fork ? ['--onto', base, fork] : [base])], { timeout: rebaseMs() })
-    } catch (e) {
-      failed = e
-    }
-    const ended = new Date()
-    recordTiming(b.runRoot, b.runId, { step: 'rebase', op: p.opId, key: p.key, started: began.toISOString(), ended: ended.toISOString(), ms: ended - began, ok: !failed })
-    if (failed) {
-      const files = failed.timedOut ? [] : (tryRun('git', ['-C', wt, '-c', 'core.quotePath=false', 'diff', '--name-only', '-z', '--diff-filter=U']) || '').split('\0').filter(Boolean)
-      if (rebasingIn(wt) !== null) tryRun('git', ['-C', wt, 'rebase', '--abort'])
-      if (failed.timedOut) return outcome('infra', { reason: `the rebase of ${branch} onto ${b.branch} ran past its limit of ${span(rebaseMs())}` })
-      if (files.length) return outcome('conflict', { files: files.slice(0, LISTED), count: files.length })
-      return outcome('infra', { reason: `the rebase of ${branch} onto ${b.branch} failed: ${failure(failed)}` })
-    }
-    const candidate = b.git(['rev-parse', ref]).trim()
-    laneAt(b, candidate)
-    return outcome('ready', { base, candidate })
-  })(),
-
-  // Throws away what is uncommitted in the lane worktree, as start does
-  // (reset --hard and clean -fd, never -x: ignored build caches stay warm),
-  // and says what: after the test author and before its check, so that the
-  // check runs on exactly what lands, and after that check, which can leave
-  // files of its own, such as a report.
-  'lane-clean': (b) => {
-    if (!isWorktree(b.root, b.lane) || !ownTree(b.lane)) return { ok: false, error: `${b.lane} is not a worktree of ${b.root}, so it cannot be the lane worktree; move it away` }
-    const files = changedFiles(b.lane)
-    cleanTree(b, b.lane)
-    return { discarded: files.slice(0, LISTED), count: files.length }
-  },
-
-  // The lane worktree at the tip of deliver/<slug>, clean: lane-base for the
-  // rerun of a failed check on the base, lane-reset after a failure.
-  'lane-base': (b) => laneToTip(b),
-  'lane-reset': (b) => laneToTip(b),
-  // The lane worktree back at the candidate lane-prepare checked out, clean
-  // and detached: the story as its checks and its verifier found it, without
-  // what an agent left in the lane.
-  'lane-candidate': (b, p) => missing(p, 'candidate') || (() => {
-    if (!/^[0-9a-f]{40,64}$/.test(p.candidate)) return { ok: false, error: `the candidate is a commit's full hash, not ${p.candidate}` }
-    laneAt(b, p.candidate)
-    return { head: b.git(['-C', b.lane, 'rev-parse', 'HEAD']).trim() }
-  })(),
-
-  // Lands the lane worktree's HEAD, the tested candidate, by a
-  // compare-and-swap of deliver/<slug> from the base. Refused (landed false)
-  // unless that HEAD is detached, with nothing uncommitted, descends from the
-  // base and holds story/<key>, and unless the
-  // branch is still at the base; inLane says that the lane worktree's state
-  // refused it, which an agent can leave. A branch at the lane's HEAD
-  // proves nothing: a commit made in the lane with deliver/<slug> checked out
-  // moves the branch there too. So a lane with deliver/<slug> checked out
-  // puts the branch back at the base, by a compare-and-swap from where it is,
-  // before it detaches the lane: a repeat cut off between the two finds the
-  // branch checked out still, and the branch already back. A lane with
-  // another branch checked out moved only that one, and deliver/<slug> stays.
-  // Only this op's record of the swap it made lets a repeat, after a try that
-  // was cut off, skip it. Then the landed tree must be the tested one, and
-  // the story is done: its files recorded, its criteria ticked (a human check
-  // pending), its open findings resolved, its worktree and branch gone.
-  'lane-land': (b, p, { marker, mark }) => missing(p, 'key', 'base') || (() => {
-    const refused = (reason, inLane = false) => ({ key: p.key, landed: false, reason, ...(inLane ? { inLane } : {}) })
-    let final = marker && marker.swapped
-    if (!final) {
-      const head = headRef(b.lane)
-      if (head) {
-        const tip = tipOf(b)
-        const back = head === `refs/heads/${b.branch}` && tip !== p.base
-        if (back) b.git(['update-ref', `refs/heads/${b.branch}`, p.base, tip])
-        b.git(['-C', b.lane, 'checkout', '-q', '--detach'])
-        return refused(`the lane worktree had ${head.replace(/^refs\/heads\//, '')} checked out, not a detached HEAD: a commit there moves that branch without the compare-and-swap. ${back ? `${b.branch} is back at the base ${short(p.base)}, from ${short(tip)}, and the` : 'The'} lane is now detached`, true)
-      }
-      const dirty = changedFiles(b.lane)
-      if (dirty.length) return refused(`the lane worktree has uncommitted changes in ${dirty.length} file${dirty.length === 1 ? '' : 's'} (${dirty.slice(0, 5).join(', ')}${dirty.length > 5 ? ', and more' : ''}): what lands must be what was checked, so lane-clean it and check it again`, true)
-      final = b.git(['-C', b.lane, 'rev-parse', 'HEAD']).trim()
-      if (!isAncestorIn(b.root, p.base, final)) return refused(`the lane's HEAD ${short(final)} does not descend from the base ${short(p.base)}`, true)
-      const story = (tryRun('git', ['-C', b.root, 'rev-parse', '--verify', '--quiet', `refs/heads/story/${p.key}`]) || '').trim()
-      if (!story) return refused(`there is no branch story/${p.key} to land`)
-      if (!isAncestorIn(b.root, story, final)) return refused(`the lane's HEAD ${short(final)} does not hold story/${p.key} at ${short(story)}`, true)
-      try {
-        b.git(['update-ref', `refs/heads/${b.branch}`, final, p.base])
-      } catch (e) {
-        const tip = tipOf(b)
-        if (tip !== p.base) return refused(`${b.branch} moved to ${short(tip)} since the base ${short(p.base)}`)
-        throw e
-      }
-      mark({ swapped: final })
-    }
-    const landedTree = b.git(['rev-parse', `refs/heads/${b.branch}^{tree}`]).trim()
-    const finalTree = b.git(['rev-parse', `${final}^{tree}`]).trim()
-    if (landedTree !== finalTree) return { ok: false, key: p.key, error: `${b.branch} holds the tree ${short(landedTree)} after the landing, not ${short(finalTree)}, the tree of ${short(final)} that was tested` }
-    // In a repository other than the run root's, the tip worktree follows
-    // the branch, for the checks that run the landed code of its parts.
-    if (b.foreign) tipAt(b, final)
-    const landing = recordLanding(b, p.key, p.base, final)
-    return landing.ok === false ? landing : { ...landing, removed: removeWorktree(b, p.key) }
-  })(),
-
   // The steps of the delivery folder, where a task's work is the next
-  // commits on deliver/<slug>. Nothing calls them yet: the workflow script
-  // still builds each task in a worktree of its own and lands it through the
-  // lane.
+  // commits on deliver/<slug>.
 
   // Opens a task in the delivery folder, which it makes when it is missing.
   // A task the record names already is resumed where it stood: nothing is
@@ -2515,7 +2204,7 @@ const STEPS = {
     const not = noWork(b)
     if (not) return not
     const record = readJson(taskPathOf(b))
-    if (record && record.key === p.key) return (marker && marker.opened) || { dir, base: record.base, restored: false }
+    if (record && record.key === p.key) return (marker && marker.opened) || { dir, base: record.base, restored: false, resumed: true }
     const landed = landedOf(b)
     if (marker && marker.restoring) {
       tryRun('git', ['-C', dir, 'cherry-pick', '--abort'])
@@ -2530,11 +2219,15 @@ const STEPS = {
     const story = `story/${p.key}`
     const from = revOf(b.root, baseRefOf(p.key))
     let opened = { dir, base: landed, restored: false }
-    if (from && hasBranch(b.root, story)) {
+    // A branch with no commit past its base, as one from before the delivery
+    // folder can be, keeps nothing to bring back.
+    if (from && hasBranch(b.root, story) && b.git(['rev-list', '--count', `${from}..refs/heads/${story}`]).trim() !== '0') {
       mark({ restoring: true })
       try {
-        // As long as the lane's rebase may take: each commit is made again.
-        b.git(['-C', dir, ...(from === landed ? ['merge', '-q', '--ff-only', `refs/heads/${story}`] : ['cherry-pick', `${from}..refs/heads/${story}`])], { timeout: rebaseMs() })
+        // Each commit is made again, with the checkout's hooks, so this gets
+        // longer than a call. A commit that what landed since made empty is
+        // kept, empty: the task's history stays whole, and the pick goes on.
+        b.git(['-C', dir, ...(from === landed ? ['merge', '-q', '--ff-only', `refs/heads/${story}`] : ['cherry-pick', '--keep-redundant-commits', `${from}..refs/heads/${story}`])], { timeout: PICK_MS })
         opened.restored = true
       } catch (e) {
         const unmerged = (tryRun('git', ['-C', dir, '-c', 'core.quotePath=false', 'diff', '--name-only', '-z', '--diff-filter=U']) || '').split('\0').filter(Boolean)
@@ -2619,23 +2312,30 @@ const STEPS = {
   // Puts deliver/<slug> in the delivery folder at a commit, and throws away
   // what is uncommitted there (reset --hard and clean -fd, never -x), and
   // says what: the task as it was judged, without what a check or an agent
-  // left or committed after. Only on the branch, and never to a commit that
-  // does not descend from the landed one: that would take landed commits off
-  // the branch.
-  'work-clean': (b, p) => missing(p, 'to') || noWork(b) || (() => {
+  // left or committed after. Without to, at the folder's own HEAD: the
+  // commits of the track's test author stay, and what it left uncommitted
+  // goes. Only on the branch, and never to a commit that does not descend
+  // from the landed one: that would take landed commits off the branch. Nor
+  // to the commit a task that is open started from: that would take its
+  // commits off the branch with no story/<key> to keep them, which is
+  // task-shelve's to do.
+  'work-clean': (b, p) => noWork(b) || (() => {
     const dir = workOf(b)
     if (headRef(dir) !== `refs/heads/${b.branch}`) return { ok: false, error: `${dir} has ${checkedOut(dir)} checked out, not ${b.branch}, so nothing is reset there` }
+    const to = p.to === undefined ? revOf(dir, 'HEAD') : p.to
     const landed = landedOf(b)
-    if (!isAncestorIn(b.root, landed, p.to)) return { ok: false, error: `${p.to} does not descend from ${short(landed)}, the landed commit of ${b.branch}` }
+    if (!isAncestorIn(b.root, landed, to)) return { ok: false, error: `${to} does not descend from ${short(landed)}, the landed commit of ${b.branch}` }
+    const record = readJson(taskPathOf(b))
+    if (record && revOf(b.root, to) === record.base && revOf(dir, 'HEAD') !== record.base) return { ok: false, error: `the task ${record.key} is open in ${dir}, and ${short(record.base)} is the commit it started from: task-shelve takes its commits off ${b.branch}` }
     const files = changedFiles(dir)
-    const commits = Number(b.git(['-C', dir, 'rev-list', '--count', `${p.to}..HEAD`]).trim())
-    workAt(b, p.to)
-    return { discarded: files.slice(0, LISTED), count: files.length, commits }
+    const commits = Number(b.git(['-C', dir, 'rev-list', '--count', `${to}..HEAD`]).trim())
+    workAt(b, to)
+    return { discarded: files.slice(0, LISTED), count: files.length, commits, head: revOf(dir, 'HEAD') }
   })(),
 
   // Lands the task: refs/omni/landed/<slug> moves to head, the commit that
   // was judged, by a compare-and-swap from what had landed, and the task is
-  // done on the board as lane-land does it. Refused (landed false) unless the
+  // done on the board (recordLanding). Refused (landed false) unless the
   // delivery folder is on deliver/<slug> with nothing uncommitted and its
   // HEAD is head, so that what lands is what was judged, and head descends
   // from the landed commit. The marker keeps the base before the ref moves:
@@ -2668,7 +2368,10 @@ const STEPS = {
   // Takes an unfinished task's work off deliver/<slug>, for every way a task
   // ends without landing: its commits go on story/<key>, with the commit they
   // were made on in refs/omni/base/<key>, for task-open to bring back, and
-  // only then the folder goes back to that commit, on the branch and clean.
+  // only then the folder goes back to the landed commit, on the branch and
+  // clean. That is the commit the task started from, but for a task whose
+  // landing was cut off after the landed ref moved: its commits have landed,
+  // and stay on the branch.
   // What was uncommitted is thrown away, as park throws it away. The commits
   // are those of the folder's HEAD, or of the branch where HEAD has none, as
   // in a folder work-base left detached. What would stop the reset goes
@@ -2700,22 +2403,23 @@ const STEPS = {
       b.git(['update-ref', baseRefOf(p.key), record.base])
     }
     if (headRef(dir) !== `refs/heads/${b.branch}`) b.git(['-C', dir, 'checkout', '-q', '-f', b.branch])
-    workAt(b, record.base)
+    workAt(b, landedOf(b))
     fs.rmSync(taskPathOf(b), { force: true })
     return { shelved: kept(), discarded: files.slice(0, LISTED), count: files.length }
   })(),
 
   // Whether the track's tests are due, written once at its end: when no task
   // of the track is open (each is done or cancelled), or with now, and
-  // deliver/<slug> moved since they last landed, which tests-land records in
-  // refs/omni/tests/<slug>. from: the commit they were written up to, else
+  // something landed on deliver/<slug> since they last landed, which
+  // tests-land records in refs/omni/tests/<slug>. tip: the landed commit;
+  // from: the commit they were written up to, else
   // the merge-base of the base branch and the tip, else null; done: the
   // keys of the done tasks; open: the keys of the others. The base branch is
   // the one the start found checked out in the step's repository, as
   // run.json keeps it; a run started before run.json kept it takes the one
   // checked out now.
   'tests-due': (b, p, { info }) => {
-    const tip = tipOf(b)
+    const tip = landedOf(b)
     const stories = b.listStories()
     const done = stories.filter((s) => s.status === 'done').map((s) => s.key)
     const open = stories.filter((s) => s.status !== 'done' && s.status !== 'cancelled').map((s) => s.key)
@@ -2727,39 +2431,40 @@ const STEPS = {
     return { due: why === null, from, tip, done: done.slice(0, 200), open: open.slice(0, LISTED), why }
   },
 
-  // The commits the track's test author made in the lane worktree land on
-  // deliver/<slug> by the compare-and-swap from base, and
-  // refs/omni/tests/<slug> moves to them. Refused when the lane has a branch
-  // checked out, has uncommitted changes, or does not descend from base. With
-  // no commit (the lane at base), nothing lands, and the ref moves to base:
-  // the track's tests are up to date there.
-  'tests-land': (b, p, { marker, mark }) => missing(p, 'base') || (() => {
+  // The commits the track's test author made in the delivery folder, on
+  // deliver/<slug> after the landed commit, land: refs/omni/landed/<slug>
+  // and refs/omni/tests/<slug> move to the folder's HEAD, and run.json gets
+  // the landing. No task is written on the board: the tasks are done
+  // already. Refused (landed false) unless the folder is on deliver/<slug>
+  // with nothing uncommitted, its HEAD descends from the landed commit, and
+  // no task is open there, whose commits would land with the tests. With no
+  // commit (the folder at the landed commit), nothing lands, and the tests
+  // ref moves there: the track's tests are up to date. The marker keeps the
+  // base before the ref moves, as task-land's does.
+  'tests-land': (b, p, { marker, mark }) => noWork(b) || (() => {
+    const dir = workOf(b)
     const refused = (reason) => ({ landed: false, reason })
-    let final = marker && marker.swapped
-    if (!final) {
-      if (headRef(b.lane)) return refused(`the lane worktree has ${headRef(b.lane).replace(/^refs\/heads\//, '')} checked out, not a detached HEAD`)
-      const dirty = changedFiles(b.lane)
-      if (dirty.length) return refused(`the lane worktree has uncommitted changes in ${dirty.length} file${dirty.length === 1 ? '' : 's'} (${dirty.slice(0, 5).join(', ')}${dirty.length > 5 ? ', and more' : ''})`)
-      final = b.git(['-C', b.lane, 'rev-parse', 'HEAD']).trim()
-      if (final === p.base) {
-        b.git(['update-ref', testsRefOf(b), p.base])
-        return { landed: false, nothing: true, base: p.base }
-      }
-      if (!isAncestorIn(b.root, p.base, final)) return refused(`the lane's HEAD ${short(final)} does not descend from the base ${short(p.base)}`)
-      try {
-        b.git(['update-ref', `refs/heads/${b.branch}`, final, p.base])
-      } catch (e) {
-        const tip = tipOf(b)
-        if (tip !== p.base) return refused(`${b.branch} moved to ${short(tip)} since the base ${short(p.base)}`)
-        throw e
-      }
-      mark({ swapped: final })
+    const record = readJson(taskPathOf(b))
+    if (record) return refused(`the task ${record.key} is open in the delivery worktree`)
+    if (headRef(dir) !== `refs/heads/${b.branch}`) return refused(`the delivery worktree has ${checkedOut(dir)} checked out, not ${b.branch}`)
+    const dirty = changedFiles(dir)
+    if (dirty.length) return refused(`the delivery worktree has ${uncommitted(dirty)}`)
+    const final = revOf(dir, 'HEAD')
+    const landed = landedOf(b)
+    const base = (marker && marker.base) || landed
+    if (final === base) {
+      b.git(['update-ref', testsRefOf(b), base])
+      return { landed: false, nothing: true, base }
+    }
+    if (!isAncestorIn(b.root, landed, final)) return refused(`the delivery worktree's HEAD ${short(final)} does not descend from ${short(landed)}, the landed commit of ${b.branch}`)
+    if (landed !== final) {
+      mark({ base })
+      b.git(['update-ref', landedRefOf(b), final, revOf(b.root, landedRefOf(b))])
     }
     b.git(['update-ref', testsRefOf(b), final])
-    if (b.foreign) tipAt(b, final)
-    updateRun(b.runRoot, b.runId, (info) => ({ ...info, landed: [...(info.landed || []).filter((l) => l.final !== final), { key: TRACK_TESTS, base: p.base, final, tests: true, ...(b.foreign ? { root: b.root } : {}) }] }))
-    const files = b.git(['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', p.base, final]).split('\0').filter(Boolean)
-    return { landed: true, base: p.base, final, files: files.length }
+    updateRun(b.runRoot, b.runId, (info) => ({ ...info, landed: [...(info.landed || []).filter((l) => l.final !== final), { key: TRACK_TESTS, base, final, tests: true, ...(b.foreign ? { root: b.root } : {}) }] }))
+    const files = b.git(['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', base, final]).split('\0').filter(Boolean)
+    return { landed: true, base, final, files: files.length }
   })(),
 
   // Posts the run's report on its thread, from a body file, after stopping
@@ -2822,7 +2527,7 @@ const STEPS = {
 }
 // The steps whose bodies are recorded under their opId, so that a repeat does
 // not write twice. The others only read, or wait: a repeat runs them again.
-const WRITES = new Set(['claim', 'rework', 'release', 'move', 'block', 'unblock', 'finding', 'decision', 'obligations', 'files', 'thread-open', 'question-ask', 'park', 'unblock-pass', 'retry-pass', 'worktree', 'clarity-record', 'checks-set', 'job-start', 'job-kill', 'lane-prepare', 'lane-clean', 'lane-base', 'lane-reset', 'lane-candidate', 'lane-land', 'task-open', 'task-ready', 'work-base', 'work-back', 'work-clean', 'task-land', 'task-shelve', 'tests-land', 'design-export', 'setup-check', 'setup-land', 'repo-open', 'finish'])
+const WRITES = new Set(['claim', 'rework', 'release', 'move', 'block', 'unblock', 'finding', 'decision', 'obligations', 'files', 'thread-open', 'question-ask', 'park', 'unblock-pass', 'retry-pass', 'clarity-record', 'checks-set', 'job-start', 'job-kill', 'task-open', 'task-ready', 'work-base', 'work-back', 'work-clean', 'task-land', 'task-shelve', 'tests-land', 'design-export', 'setup-check', 'setup-land', 'repo-open', 'finish'])
 
 // ---- start: the lock, reconcile, the deliver branch, the checks ------------
 // A start repeated by a retried courier comes within minutes of the first.
@@ -2922,12 +2627,13 @@ const startRun = (b, log, setupTask = null, ctx = {}) => {
   const repo = setupTask ? null : repoPlan(b)
   if (repo && repo.ok === false) return repo
   // The foreign units, and in each repository of their own what the start
-  // repository gets: the lock, the stories folder, the plan of its
-  // deliver/<slug> and its checks, and a tip worktree that can be made. A
-  // unit in the run root's repository shares its branch, lane and checks.
+  // repository gets: the lock, the stories folder, and the plan of its
+  // deliver/<slug>, its delivery worktree and its checks. A unit in the run
+  // root's repository shares its branch, delivery worktree and checks.
+  const listed = ctx.listed || b.listStories()
   let units
   try {
-    units = unitsOf(b, ctx.listed || b.listStories())
+    units = unitsOf(b, listed)
   } catch (e) {
     if (e.refused) return { ok: false, error: e.message, retry: false }
     throw e
@@ -2944,7 +2650,6 @@ const startRun = (b, log, setupTask = null, ctx = {}) => {
       if (unwritable) return unwritable
       const plan = repoPlan(board)
       if (plan.ok === false) return { ...plan, error: `${board.root}: ${plan.error}` }
-      if (fs.existsSync(board.tipDir) && (!isWorktree(board.root, board.tipDir) || !ownTree(board.tipDir))) return { ok: false, error: `${board.tipDir} is not a worktree of ${board.root}, so it cannot be the tip worktree; move it away` }
       repoOf = { root: unit.root, board, plan, units: [] }
       repos.push(repoOf)
     }
@@ -2985,25 +2690,18 @@ const startRun = (b, log, setupTask = null, ctx = {}) => {
   // The run's thread, named as omni-deliver.js names it: finish posts the
   // report there.
   const thread = b.omni(['thread', 'create', `Run ${b.runId}`]).trim()
-  let tip = null
-  try {
-    if (repo) tip = branchAt(b, repo, log)
-    for (const r of repos) r.tip = branchAt(r.board, r.plan, log)
-  } catch (e) {
-    if (e.refused) return { ok: false, error: e.message, retry: false }
-    throw e
-  }
 
-  // The jobs of earlier runs that still run, such as a check in the lane
+  // The jobs of earlier runs that still run, such as a check in the delivery
   // worktree: their supervisors are detached, so a workflow that stopped left
-  // them going. This run holds the lock, so those runs are over.
+  // them going. This run holds the lock, so those runs are over. Stopped
+  // before the delivery worktree is put in order under them.
   for (const { run, job } of stopJobs(runningJobs(root, runsIn(root)))) log.push(`Stopped the job ${job.id} of run ${run}, which had ended`)
 
-  if (repo) laneAtStart(b, tip)
-  for (const r of repos) {
-    laneAtStart(r.board, r.tip)
-    tipAt(r.board, r.tip)
-  }
+  // The keys of the tasks the run can take in a repository: the branches
+  // story/<key> an earlier run kept for them get their base.
+  const keysIn = (dir) => units.filter((unit) => real(unit.root) === real(dir)).flatMap((unit) => unit.needs)
+  const tip = repo ? branchAt(b, repo, log, [...listed.map((s) => s.key), ...keysIn(root)]) : null
+  for (const r of repos) r.tip = branchAt(r.board, r.plan, log, keysIn(r.root))
 
   // A story another run holds is released: this run holds the lock, so no
   // other run of this checkout is alive. A working story nobody holds (a claim
@@ -3029,9 +2727,11 @@ const startRun = (b, log, setupTask = null, ctx = {}) => {
   const unitBody = units.map((unit) => {
     const r = repos.find((x) => real(x.root) === real(unit.root))
     const board = r ? r.board : b
-    // A unit in the run root's repository shares its lane and branch, which a setup run has not made yet.
+    // A unit in the run root's repository shares its branch, which a setup
+    // run has not made yet, and its delivery worktree: dir is that of a
+    // repository of the unit's own, else null.
     const shared = !r && !repo
-    return { track: unit.track, part: unit.part, root: unit.root, laneDir: shared ? null : board.lane, branch: shared ? null : board.branch, checks: r ? r.plan.checks : repo ? repo.checks : checksOf({}), tip: r ? r.tip : tip, tipDir: r ? board.tipDir : null, tree: treeOf(unitBoard(b, unit)) }
+    return { track: unit.track, part: unit.part, root: unit.root, dir: r ? workOf(board) : null, branch: shared ? null : board.branch, checks: r ? r.plan.checks : repo ? repo.checks : checksOf({}), tip: r ? r.tip : tip, tree: treeOf(unitBoard(b, unit)) }
   })
   if (units.length) ctx.units = Object.fromEntries(units.map((unit, i) => [unit.track, { part: unit.part, root: unit.root, partDir: unit.partDir, needs: unit.needs, checks: unitBody[i].checks, tip: unitBody[i].tip, base: baseOf(unit.root) }]))
   const counts = {}
@@ -3041,7 +2741,7 @@ const startRun = (b, log, setupTask = null, ctx = {}) => {
     root,
     branch: repo ? b.branch : null,
     tip,
-    lane: repo ? b.lane : null,
+    dir: repo ? workOf(b) : null,
     thread,
     tree,
     how,
@@ -3087,7 +2787,7 @@ const lockRepo = (board, ctx, log) => withLock(lockPathOf(board.root), () => {
   return null
 })
 
-// ---- the repository: the deliver branch, the checks, the lane --------------
+// ---- the repository: the deliver branch, the checks, the delivery worktree -
 // The track's task that sets the project up, by its title in any case,
 // while it is not done or cancelled; else null.
 const setupTaskOf = (stories) => (stories.find((s) => String(s.title || '').trim().toLowerCase() === 'set up the project' && s.status !== 'done' && s.status !== 'cancelled') || {}).key || null
@@ -3123,17 +2823,59 @@ const setupDocOf = (b) => {
     return null
   }
 }
+// What a run from before the delivery folder left in a repository, for the
+// start to clear once. lane: the lane worktree <stories dir>/_lane, which
+// becomes the delivery worktree when there is none yet, so that its build
+// caches and installed packages stay. scratch: the tip worktree <stories
+// dir>/_tip, and a lane beside a delivery worktree, which hold nothing of
+// anyone's. tasks: the worktrees of tasks, those in the stories folder or
+// with a branch story/<key> checked out, which keeps task-shelve from moving
+// that branch; one with uncommitted changes refuses the start.
+const leftOf = (b) => {
+  const dir = workOf(b)
+  const inStories = (w, ...names) => real(path.dirname(w.path)) === real(b.storiesDir) && (!names.length || names.includes(path.basename(w.path)))
+  const trees = worktreesOf(b.root).filter((w) => real(w.path) !== real(b.root) && real(w.path) !== real(dir))
+  const lane = fs.existsSync(dir) ? null : trees.find((w) => inStories(w, '_lane') && ownTree(w.path)) || null
+  const scratch = trees.filter((w) => w !== lane && inStories(w, '_lane', '_tip'))
+  const tasks = trees.filter((w) => w !== lane && !scratch.includes(w) && (inStories(w) || w.ref.startsWith('refs/heads/story/')))
+  return { lane, scratch, tasks }
+}
+// A worktree leaves git at once, by a rename that takes no time, and its
+// files go in the background: a build folder can take minutes to delete, past
+// a courier's Bash call. One that cannot be moved stays: false.
+const dropWorktree = (b, wt) => {
+  if (fs.existsSync(wt)) {
+    try {
+      const bin = path.join(b.storiesDir, '_trash')
+      fs.mkdirSync(bin, { recursive: true })
+      const trash = fs.mkdtempSync(path.join(bin, `${path.basename(wt)}-`))
+      fs.renameSync(wt, path.join(trash, path.basename(wt)))
+      const rm = spawn('rm', ['-rf', trash], { detached: true, stdio: 'ignore' })
+      rm.on('error', () => {})
+      rm.unref()
+    } catch {
+      return false
+    }
+  }
+  tryRun('git', ['-C', b.root, 'worktree', 'unlock', wt])
+  tryRun('git', ['-C', b.root, 'worktree', 'prune'])
+  return true
+}
 // What the repository work needs, checked before anything changes the board
-// or the branch: how deliver/<slug> moves to HEAD, and the checks.
+// or the branch: how deliver/<slug> moves to HEAD, the checks, and what an
+// earlier run left (left). What has landed, refs/omni/landed/<slug>, is what
+// is compared with HEAD, not the branch's tip. A task in progress in the
+// delivery worktree, the one its record names (open), is left alone:
+// nothing moves, and the run takes that task up first.
 const repoPlan = (b) => {
   const { root, git } = b
   excludeOmni(b)
-  // The integration branch, checked out nowhere: stories land on it, and the
-  // run never moves the checkout's own branch.
+  const dir = workOf(b)
   const head = git(['rev-parse', 'HEAD']).trim()
-  const was = (tryRun('git', ['-C', root, 'rev-parse', '--verify', '--quiet', `refs/heads/${b.branch}`]) || '').trim()
+  const was = hasBranch(root, b.branch) ? landedOf(b) : ''
+  const open = (was && isDir(dir) && readJson(taskPathOf(b))) || null
   const isAncestor = (a, c) => tryRun('git', ['-C', root, 'merge-base', '--is-ancestor', a, c]) !== null
-  let move = !was ? 'create' : was === head ? 'same' : isAncestor(was, head) ? 'fast-forward' : isAncestor(head, was) ? 'ahead' : 'diverged'
+  let move = open ? 'open' : !was ? 'create' : was === head ? 'same' : isAncestor(was, head) ? 'fast-forward' : isAncestor(head, was) ? 'ahead' : 'diverged'
   // A branch whose pull request was merged at its tip starts again at HEAD.
   if (move === 'diverged' && mergedAt(b, was)) move = 'restart'
   if (move === 'diverged') return { ok: false, error: diverged(b) }
@@ -3145,31 +2887,89 @@ const repoPlan = (b) => {
   } catch (e) {
     return { ok: false, error: `the checks could not be read: ${failure(e)}`, retry: false }
   }
-  // Pruned first: a lane folder that lost its .git file is still listed until
-  // the prune, and would pass for the lane worktree. git there would work in
-  // whatever repository is around the folder, and the clean below would hit
-  // that one.
+  // Pruned first: a folder that lost its .git file is still listed until the
+  // prune, and would pass for a worktree. git there would work in whatever
+  // repository is around the folder, and a clean would hit that one.
   tryRun('git', ['-C', root, 'worktree', 'prune'])
-  if (fs.existsSync(b.lane) && (!isWorktree(root, b.lane) || !ownTree(b.lane))) return { ok: false, error: `${b.lane} is not a worktree of ${root}, so it cannot be the lane worktree; move it away` }
-  return { head, was, move, checks: checksOf(checks) }
+  if (fs.existsSync(dir) && (!isWorktree(root, dir) || !ownTree(dir))) return { ok: false, error: `${dir} is not a worktree of ${root}, so it cannot be the delivery worktree; move it away` }
+  const left = leftOf(b)
+  for (const w of left.tasks) {
+    const files = fs.existsSync(w.path) && ownTree(w.path) ? changedFiles(w.path) : []
+    if (files.length) return { ok: false, error: `${w.path}, the worktree of a task from before the delivery worktree, has ${uncommitted(files)}: commit them${w.ref ? ` on ${w.ref.replace(/^refs\/heads\//, '')}` : ''} or discard them, then start again` }
+  }
+  // git gives a branch to one worktree, and the run commits on this one in
+  // the delivery worktree.
+  const going = [left.lane, ...left.scratch, ...left.tasks]
+  const elsewhere = worktreesOf(root).find((w) => w.ref === `refs/heads/${b.branch}` && real(w.path) !== real(dir) && !going.some((x) => x && x.path === w.path))
+  if (elsewhere) return { ok: false, error: `${b.branch} is checked out in ${elsewhere.path}: the run builds on that branch in ${dir}, and a branch is checked out in one worktree at a time; check another branch out in ${elsewhere.path}, then start again` }
+  return { head, was, move, open, checks: checksOf(checks), left }
 }
-// deliver/<slug> moved as the plan says, and its tip. A restart that finds
-// the branch moved since the plan is refused (refused set on the error).
-const branchAt = (b, { head, was, move }, log) => {
+// deliver/<slug> and its delivery worktree, as the plan says, and the landed
+// commit. What a run from before the delivery folder left goes first: the
+// tasks' worktrees and the tip worktree are removed, the lane worktree
+// becomes the delivery worktree, and each branch story/<key> kept for one of
+// keys, the tasks the run can take here, gets the commit it left
+// deliver/<slug> at as its base, refs/omni/base/<key>, before that branch
+// moves: its merge-base with what has landed, or the tip a restart replaced. The delivery worktree is made when it is missing. One folder
+// serves every track of the repository: a task that a run of another track
+// left open in it goes off that track's branch, as task-shelve does it. Then,
+// unless a task of this track is in progress there, the folder goes on
+// deliver/<slug>, without what was uncommitted in it, at the landed commit,
+// which drops what never landed, such as the commits of a test author whose
+// run died; the branch moves in the folder, by a fast-forward or a reset,
+// and the landed ref with it.
+const branchAt = (b, { head, was, move, open, left }, log, keys = []) => {
+  const dir = workOf(b)
+  for (const w of [...left.scratch, ...left.tasks]) log.push(dropWorktree(b, w.path) ? `Removed ${w.path}, a worktree from before the delivery worktree` : `${w.path}, a worktree from before the delivery worktree, could not be removed: remove it with git worktree remove`)
+  if (left.lane) {
+    b.git(['worktree', 'move', left.lane.path, dir])
+    log.push(`${left.lane.path}, the lane worktree, is now the delivery worktree ${dir}`)
+  }
+  // A branch cut before a restart forked from a line that the merged pull
+  // request brought into the tip as other commits: its own commits are those
+  // after that fork, the newest one the tip lacks.
+  const mergeBase = (ref, rev) => (tryRun('git', ['-C', b.root, 'merge-base', ref, rev]) || '').trim()
+  const replaced = (readText(replacedPathOf(b.root, b.slug)) || '').split('\n').map((l) => l.trim()).filter(Boolean)
+  for (const key of keys) {
+    if (revOf(b.root, baseRefOf(key)) || !hasBranch(b.root, `story/${key}`)) continue
+    const forks = replaced.map((old) => mergeBase(`refs/heads/story/${key}`, old)).filter((at) => at && !isAncestorIn(b.root, at, was || head))
+    const base = forks.find((at) => forks.every((other) => isAncestorIn(b.root, other, at))) || mergeBase(`refs/heads/story/${key}`, was || head)
+    if (base) b.git(['update-ref', baseRefOf(key), base])
+  }
   if (move === 'create') b.git(['update-ref', `refs/heads/${b.branch}`, head, ''])
-  if (move === 'fast-forward') b.git(['update-ref', `refs/heads/${b.branch}`, head, was])
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(b.storiesDir, { recursive: true })
+    b.git(['worktree', 'add', '-q', dir, b.branch])
+  }
+  for (const name of fs.readdirSync(path.join(b.root, '.omni'))) {
+    const slug = (name.match(/^task-(.+)\.json$/) || [])[1]
+    if (!slug || slug === b.slug) continue
+    const record = readJson(path.join(b.root, '.omni', name))
+    const other = boardOf(b.root, b.runId, b.track, { runRoot: b.runRoot, slug })
+    if (record && record.key && hasBranch(b.root, other.branch)) {
+      const shelved = STEPS['task-shelve'](other, { key: record.key })
+      if (shelved.ok === false) throw new Error(`${record.key}, which a run of another track left open in ${dir}, could not be taken off ${other.branch}: ${shelved.error}`)
+      log.push(`${record.key}, which a run of another track left open in ${dir}, is off ${other.branch}: ${shelved.shelved} commit${shelved.shelved === 1 ? '' : 's'} kept on story/${record.key}`)
+    } else fs.rmSync(path.join(b.root, '.omni', name), { force: true })
+  }
+  if (move === 'open') {
+    log.push(`${open.key} is open in ${dir}, as an earlier run left it: ${b.branch} stays as it is, and the run takes ${open.key} up first`)
+    return was
+  }
+  fs.rmSync(taskPathOf(b), { force: true })
+  cleanTree(b, dir)
+  b.git(['-C', dir, 'checkout', '-q', b.branch])
+  if (was) b.git(['-C', dir, 'reset', '-q', '--hard', was])
+  if (move === 'fast-forward') b.git(['-C', dir, 'merge', '-q', '--ff-only', head])
   if (move === 'restart') {
-    try {
-      b.git(['update-ref', `refs/heads/${b.branch}`, head, was])
-    } catch {
-      throw Object.assign(new Error(diverged(b)), { refused: true })
-    }
+    b.git(['-C', dir, 'reset', '-q', '--hard', head])
     // The oldest tip not pushed over yet is the one the remote still has.
     const file = restartedPathOf(b.root, b.slug)
     fs.mkdirSync(path.dirname(file), { recursive: true })
     if (!(readText(file) || '').trim()) fs.writeFileSync(file, `${was}\n`)
-    fs.appendFileSync(replacedPathOf(b.root, b.slug), `${was}\n`)
   }
+  const tip = move === 'ahead' || move === 'same' ? was : head
+  b.git(['update-ref', landedRefOf(b), tip])
   log.push({
     create: `${b.branch} created at ${short(head)}, the checkout's HEAD`,
     same: `${b.branch} is at ${short(was)}, the checkout's HEAD`,
@@ -3177,7 +2977,7 @@ const branchAt = (b, { head, was, move }, log) => {
     ahead: `${b.branch} kept at ${short(was)}, ahead of the checkout's HEAD ${short(head)}`,
     restart: `${b.branch} starts again at ${short(head)}: its pull request was merged`,
   }[move])
-  return move === 'ahead' || move === 'same' ? was : head
+  return tip
 }
 const diverged = (b) => `${b.branch} and HEAD have diverged: merge first (git merge ${b.branch}), then start again`
 // Whether gh lists a merged pull request of deliver/<slug> whose head was
@@ -3194,16 +2994,6 @@ const mergedAt = (b, tip) => {
     return false
   }
 }
-// The lane worktree stays from run to run, detached.
-const laneAtStart = (b, tip) => {
-  if (fs.existsSync(b.lane)) {
-    cleanTree(b, b.lane)
-  } else {
-    fs.mkdirSync(b.storiesDir, { recursive: true })
-    b.git(['worktree', 'add', '-q', '--detach', b.lane, tip])
-  }
-}
-
 // ---- what agents wrote -----------------------------------------------------
 // A role agent writes its result to the run's out folder, and a payload names
 // the parts of it a step writes, by path, so that no courier copies an

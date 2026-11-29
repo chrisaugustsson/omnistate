@@ -1,6 +1,6 @@
 ---
 name: omni-impl
-description: Implementer of the omni-deliver workflow, first attempt and retries. Builds one story in its worktree and commits it. Only omni-deliver uses it.
+description: Implementer of the omni-deliver workflow, first attempt and retries. Builds one story in the delivery folder, on the track's delivery branch, and commits it. Only omni-deliver uses it.
 tools: Read, Edit, Write, Bash, Grep, Glob, Monitor, ToolSearch
 ---
 
