@@ -194,3 +194,30 @@ test("checks --json without checks in the state prints the [checks] table of the
   assert.deepEqual(missing, { status: 1, stdout: "", stderr: ".omni.toml not found in this directory or a parent\n" });
   assert.deepEqual(fromState, { status: 0, stdout: '{"fast":"make fast"}', stderr: "" });
 });
+
+// ---- tracks and parts -------------------------------------------------------------
+
+test("a story with a track is in that track only: story list, --pickable and read honour --track, and story list --json gives each story's blockers across tracks; track list, part list and part where answer from the state's tracks and parts, and part where fails with not_linked for a part with no folder", (t) => {
+  const story = (key, fields) => ({ key, title: key, status: "backlog", blocked: false, blocked_by: [], files_planned: [], ...fields });
+  const dirs = scratch(t, {
+    stories: [story("US-1", { track: "svc" }), story("US-2", { track: "board", blocked_by: ["US-1"] }), story("US-3")],
+    tracks: [{ name: "board", part: "app" }, { name: "svc", part: "svc" }],
+    parts: { app: "/code/app", svc: null },
+  });
+
+  const board = JSON.parse(dirs.omni("story", "list", "--json", "--track", "board").stdout).stories;
+  const pickable = dirs.omni("story", "list", "--pickable", "--track", "board").stdout;
+  const elsewhere = dirs.omni("story", "read", "US-1", "--json", "--track", "board");
+  const tracks = JSON.parse(dirs.omni("track", "list", "--json").stdout);
+  const parts = JSON.parse(dirs.omni("part", "list", "--json").stdout);
+  const where = dirs.omni("part", "where", "app", "--json");
+  const unlinked = dirs.omni("part", "where", "svc", "--json");
+
+  assert.deepEqual(board.map((s) => [s.key, s.blockers]), [["US-2", [{ id: "id-US-1", key: "US-1", track_id: "track-svc", track_name: "svc", status: "backlog", blocker_dropped: false }]], ["US-3", []]]);
+  assert.equal(pickable, "US-3\n");
+  assert.deepEqual([elsewhere.status, elsewhere.stderr], [1, "not_found: no story US-1 in this track\n"]);
+  assert.deepEqual(tracks.tracks.map((tr) => [tr.name, tr.part_id]), [["board", "part-app"], ["svc", "part-svc"]]);
+  assert.deepEqual(parts.parts.map((p) => [p.id, p.name]), [["part-app", "app"], ["part-svc", "svc"]]);
+  assert.deepEqual(JSON.parse(where.stdout), { part: "app", path: "/code/app" });
+  assert.deepEqual([unlinked.status, unlinked.stderr], [1, 'not_linked: no folder linked to this project lists the part "svc"; run omni link <project> --part svc=<path> in its folder\n']);
+});

@@ -7,14 +7,19 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { fnv1a, prBody, TEST_OBLIGATION, testQuestion, waitSeconds, WRITE_BACK, writeBackQuestion } from "./deliver-step.mjs";
+import { fnv1a, prBody, TEST_OBLIGATION, testQuestion, WRITE_BACK, writeBackQuestion } from "./deliver-step.mjs";
 
 const helper = fileURLToPath(new URL("./deliver-step.mjs", import.meta.url));
 const fakeOmni = fileURLToPath(new URL("./fixtures/fake-omni.mjs", import.meta.url));
 
-const git = (cwd, ...argv) => execFileSync("git", argv, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+// Only ever in a scratch folder: without one, git would run in the folder the
+// tests were started from, the real checkout.
+const git = (cwd, ...argv) => {
+  assert.equal(typeof cwd, "string", `git ${argv.join(" ")} needs a folder to run in`);
+  return execFileSync("git", argv, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+};
 
 function liveProcess(t) {
   const child = spawn("sleep", ["60"], { stdio: "ignore" });
@@ -27,8 +32,10 @@ function deadPid() {
 }
 
 // A checkout `app` with one commit, the fake omni, and a live process standing
-// in for the Claude Code session whose pid the lock holds.
-function scratch(t, stories = [], threads = [], extra = {}) {
+// in for the Claude Code session whose pid the lock holds. With options.svc, a
+// second checkout `svc` beside it, with a commit of its own, whose folder `api`
+// is the part svc of the track svc; app is the part app of the track board.
+function scratch(t, stories = [], threads = [], extra = {}, options = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "deliver-step-")));
   const repo = join(root, "app");
   mkdirSync(repo);
@@ -39,26 +46,24 @@ function scratch(t, stories = [], threads = [], extra = {}) {
   writeFileSync(join(repo, "README"), "app\n");
   git(repo, "add", ".gitignore", "README");
   git(repo, "commit", "-q", "-m", "init");
+  const svc = join(root, "svc");
+  if (options.svc) {
+    mkdirSync(join(svc, "api"), { recursive: true });
+    git(svc, "init", "-q", "-b", "main");
+    git(svc, "config", "user.email", "test@example.com");
+    git(svc, "config", "user.name", "Test");
+    writeFileSync(join(svc, "api", "README"), "svc\n");
+    git(svc, "add", "api/README");
+    git(svc, "commit", "-q", "-m", "init svc");
+  }
+  const linked = options.svc ? { tracks: [{ name: "board", part: "app" }, { name: "svc", part: "svc" }], parts: { app: repo, svc: join(svc, "api") } } : {};
 
   const bin = join(root, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "omni"), `#!/bin/sh\nexec "${process.execPath}" "${fakeOmni}" "$@"\n`);
   chmodSync(join(bin, "omni"), 0o755);
   const statePath = join(root, "omni-state.json");
-  writeFileSync(statePath, JSON.stringify({ stories, threads, calls: [], checks: { fast: "true", stack_up: "true", stack: "true" }, ...extra }));
-  // A job a test left running is stopped, with its supervisor, before its folders go.
-  t.after(() => {
-    for (const run of existsSync(join(repo, ".omni", "runs")) ? readdirSync(join(repo, ".omni", "runs")) : []) {
-      const dir = join(repo, ".omni", "runs", run, "jobs");
-      for (const name of existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith(".job.json")) : []) {
-        const job = JSON.parse(readFileSync(join(dir, name), "utf8"));
-        if (existsSync(join(dir, name.replace(/\.job\.json$/, ".json")))) continue;
-        for (const pid of [job.pgid > 0 ? -job.pgid : null, job.supervisor > 0 ? job.supervisor : null]) {
-          if (Number.isInteger(pid)) try { process.kill(pid, "SIGKILL"); } catch {}
-        }
-      }
-    }
-  });
+  writeFileSync(statePath, JSON.stringify({ stories, threads, calls: [], ...linked, ...extra }));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   const session = liveProcess(t);
@@ -72,6 +77,9 @@ function scratch(t, stories = [], threads = [], extra = {}) {
     session,
     lock: join(repo, ".omni", "run.lock"),
     lane: join(root, "app-stories", "_lane"),
+    svc,
+    svcLock: join(svc, ".omni", "run.lock"),
+    svcWork: join(root, "svc-stories", "_deliver"),
     state,
     edit: (change) => {
       const s = state();
@@ -114,8 +122,25 @@ function commit(cwd, file) {
   return git(cwd, "rev-parse", "HEAD").trim();
 }
 
-// A commit on the branch that the checkout never sees, as a story the lane landed.
+// The delivery worktree of the checkout, where deliver/<slug> is checked out, and what the run keeps about it.
+const work = (dirs) => join(dirs.root, `${basename(dirs.repo)}-stories`, "_deliver");
+const landedRef = "refs/omni/landed/board";
+const taskFile = (dirs) => join(dirs.repo, ".omni", "task-board.json");
+const taskOf = (dirs) => JSON.parse(readFileSync(taskFile(dirs), "utf8"));
+// Where a folder stands: its commit, what it has checked out (HEAD when detached) and what git status shows.
+const where = (dir) => [git(dir, "rev-parse", "HEAD").trim(), git(dir, "rev-parse", "--abbrev-ref", "HEAD").trim(), git(dir, "status", "--porcelain")];
+const subjects = (dir, range) => git(dir, "log", "--format=%s", range).trim().split("\n");
+
+// A commit that has landed on the branch, which the checkout never sees: once
+// a start has made the delivery worktree, in it, as a task the run landed,
+// with the landed ref on it; before, in a worktree of its own, as a run from
+// before the landed ref left the branch.
 function landOn(dirs, branch, file) {
+  if (existsSync(work(dirs))) {
+    commit(work(dirs), file);
+    git(dirs.repo, "update-ref", `refs/omni/landed/${branch.replace(/^deliver\//, "")}`, `refs/heads/${branch}`);
+    return sha(dirs, `refs/heads/${branch}`);
+  }
   if (!git(dirs.repo, "branch", "--list", branch).trim()) git(dirs.repo, "branch", branch);
   const wt = join(dirs.root, `land-${file}`);
   git(dirs.repo, "worktree", "add", "-q", wt, branch);
@@ -178,19 +203,6 @@ const appliedOf = (dirs, run, step) => {
 };
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const runFile = (dirs, run, name) => join(dirs.repo, ".omni", "runs", run, name);
-const jobOf = (dirs, run, id) => JSON.parse(readFileSync(runFile(dirs, run, join("jobs", `${id}.job.json`)), "utf8"));
-// True once no process has that pid, or with a negative pid, that group.
-const gone = (pid) => { try { process.kill(pid, 0); return false; } catch (e) { return e.code === "ESRCH"; } };
-// The pid of the process that runs __supervise on this job file, as ps shows it.
-const supervisorOf = (jobFile) => {
-  const line = execFileSync("ps", ["-ax", "-ww", "-o", "pid=,args="], { encoding: "utf8" }).split("\n").find((l) => l.includes("__supervise") && l.includes(jobFile));
-  assert.ok(line, `no supervisor of ${jobFile}`);
-  return Number(line.trim().split(/\s+/)[0]);
-};
-async function eventually(check, ms = 5000) {
-  for (const end = Date.now() + ms; !check(); await pause(50)) if (Date.now() > end) return false;
-  return true;
-}
 
 // ---- the courier protocol -------------------------------------------------------
 
@@ -340,7 +352,7 @@ test("every write repeated with its opId gets its first body back from the recor
   const { run } = start(dirs);
   const writes = [
     ["claim", { key: "US-1", stage: "implementing" }],
-    ["worktree", { key: "US-1" }],
+    ["task-open", { key: "US-1" }],
     ["files", { key: "US-1" }],
     ["finding", { key: "US-1", stage: "review", findings: [{ text: "The badge is blue" }] }],
     ["decision", { key: "US-1", question: "Which red?", choice: "#c00", by: "agent" }],
@@ -358,7 +370,7 @@ test("every write repeated with its opId gets its first body back from the recor
   for (const [i, [name, fields]] of writes.entries()) {
     const obj = { opId: `${name}-${i}`, ...fields };
     const first = step(dirs, run, name, obj);
-    if (name === "worktree") commit(first.path, "badge.rs");
+    if (name === "task-open") commit(first.dir, "badge.rs");
     const calls = dirs.state().calls.length;
     const again = step(dirs, run, name, obj);
 
@@ -416,7 +428,7 @@ test("the record of applied ops is keyed by step name and opId: an opId one step
   assert.deepEqual([appliedOf(dirs, run, "decision")["op-1"], appliedOf(dirs, run, "claim")["op-1"]], [decided, claimed]);
 });
 
-test("a body with ok false says whether the same command again can work: retry true for flags or a payload that came wrong and for a write that failed, which the repeat carries on; false for a claim the board refuses, a lock another run holds, a worktree on another branch with no story/<key>, a start that must merge first and a payload the step cannot take", (t) => {
+test("a body with ok false says whether the same command again can work: retry true for flags or a payload that came wrong and for a write that failed, which the repeat carries on; false for a claim the board refuses, a lock another run holds, a delivery worktree on another branch, a start that must merge first and a payload the step cannot take", (t) => {
   const dirs = scratch(t, [story("US-1"), story("US-2", { status: "implemented" }), story("US-3")]);
   const { run } = start(dirs);
   const decision = { opId: "decide-1", key: "US-1", question: "Which red?", choice: "#c00", by: "agent" };
@@ -427,8 +439,9 @@ test("a body with ok false says whether the same command again can work: retry t
   const cutShort = step(dirs, run, "thread-open", question, { FAKE_OMNI_FAIL: "thread" });
   const carried = step(dirs, run, "thread-open", question);
   const notWaiting = step(dirs, run, "claim", { key: "US-2", stage: "testing" });
-  git(dirs.repo, "worktree", "add", "-q", "-b", "elsewhere", join(dirs.root, "app-stories", "US-3"));
-  const wrongBranch = step(dirs, run, "worktree", { key: "US-3" });
+  git(work(dirs), "checkout", "-q", "-b", "elsewhere");
+  const wrongBranch = step(dirs, run, "task-open", { key: "US-3" });
+  git(work(dirs), "checkout", "-q", "deliver/board");
   const unfit = step(dirs, run, "decision", { key: "US-1" });
   writeLock(dirs, { ...readLock(dirs), run: "run-20261107-120000-1" });
   const lost = step(dirs, run, "list");
@@ -557,42 +570,6 @@ test("two thread-opens on one story at once both link it: a story's link writes 
   assert.equal(dirs.story("US-1").blocked, true);
 });
 
-test("a worktree step cut off after it made the worktree is carried on by its repeat, which keeps that worktree and answers created", async (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const { run } = start(dirs);
-  const wt = join(dirs.root, "app-stories", "US-1");
-  // git worktree add runs post-checkout once the worktree is there: the hook
-  // says so, and holds the step until it is cut off.
-  const made = join(dirs.root, "made");
-  const held = hook(dirs, "post-checkout", `touch "${made}"; sleep 30`);
-
-  await cutOff(t, dirs, run, "worktree", { opId: "wt-cut", key: "US-1" }, () => existsSync(made));
-  rmSync(held);
-  const again = step(dirs, run, "worktree", { opId: "wt-cut", key: "US-1" });
-
-  assert.deepEqual(pick(again), { ok: true, key: "US-1", path: wt, branch: "story/US-1", created: true });
-  assert.equal(git(wt, "rev-parse", "--abbrev-ref", "HEAD").trim(), "story/US-1");
-});
-
-test("a worktree step cut off while it made the worktree, which it left with a staged deletion, removes that worktree on its repeat and makes it again: one it was making counts only when clean and on story/<key>", async (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const { run } = start(dirs);
-  const wt = join(dirs.root, "app-stories", "US-1");
-  // A checkout killed half way leaves its files staged as deleted; this hook
-  // leaves one so, says so, and holds the step until it is cut off. The test
-  // runs no git there meanwhile: a git status takes index.lock, which would
-  // fail the hook's git rm.
-  const staged = join(dirs.root, "staged");
-  const held = hook(dirs, "post-checkout", `git rm -q --cached README && touch "${staged}"; sleep 30`);
-
-  await cutOff(t, dirs, run, "worktree", { opId: "wt-cut", key: "US-1" }, () => existsSync(staged));
-  rmSync(held);
-  const again = step(dirs, run, "worktree", { opId: "wt-cut", key: "US-1" });
-
-  assert.deepEqual(pick(again), { ok: true, key: "US-1", path: wt, branch: "story/US-1", created: true });
-  assert.deepEqual([git(wt, "status", "--porcelain"), git(wt, "rev-parse", "--abbrev-ref", "HEAD").trim()], ["", "story/US-1"]);
-});
-
 test("a write waits to record its op while another call holds the record's lock, and takes over a lock left for more than 10 s", async (t) => {
   const dirs = scratch(t, [story("US-1")]);
   const { run } = start(dirs);
@@ -710,16 +687,16 @@ test("a batch runs its steps in order in one call, each as a step of its own und
   const dirs = scratch(t, [story("US-1"), story("US-2")]);
   const { run } = start(dirs);
 
-  const body = batch(dirs, run, [["claim", { key: "US-1", stage: "implementing" }], ["context", { key: "US-1" }], ["worktree", { key: "US-1" }]], { opId: "begin-US-1-1" });
-  const alone = [step(dirs, run, "claim", { key: "US-2", stage: "implementing" }), step(dirs, run, "context", { key: "US-2" }), step(dirs, run, "worktree", { key: "US-2" })];
+  const body = batch(dirs, run, [["claim", { key: "US-1", stage: "implementing" }], ["context", { key: "US-1" }], ["task-open", { key: "US-1" }]], { opId: "begin-US-1-1" });
+  const alone = [step(dirs, run, "claim", { key: "US-2", stage: "implementing" }), step(dirs, run, "context", { key: "US-2" }), step(dirs, run, "task-open", { key: "US-2" })];
 
   assert.deepEqual(Object.keys(body).sort(), ["ok", "received", "results"]);
   assert.equal(body.ok, true);
   assert.equal(JSON.stringify(body.results).replaceAll("US-1", "US-2"), JSON.stringify(alone.map(({ ok, received, ...rest }) => rest)));
   assert.deepEqual(dirs.writes().slice(0, 1), ["claim US-1"]);
-  assert.equal(git(dirs.repo, "worktree", "list").includes(body.results[2].path), true);
-  assert.deepEqual([Object.keys(appliedOf(dirs, run, "claim"))[0], Object.keys(appliedOf(dirs, run, "worktree"))[0]], ["begin-US-1-1.1", "begin-US-1-1.3"]);
-  assert.deepEqual(timedOps(dirs, run).slice(0, 3), ["claim begin-US-1-1.1", "context begin-US-1-1.2", "worktree begin-US-1-1.3"]);
+  assert.equal(git(dirs.repo, "worktree", "list").includes(body.results[2].dir), true);
+  assert.deepEqual([Object.keys(appliedOf(dirs, run, "claim"))[0], Object.keys(appliedOf(dirs, run, "task-open"))[0]], ["begin-US-1-1.1", "begin-US-1-1.3"]);
+  assert.deepEqual(timedOps(dirs, run).slice(0, 3), ["claim begin-US-1-1.1", "context begin-US-1-1.2", "task-open begin-US-1-1.3"]);
 });
 
 test("a batch stops at the first step that fails: its body names that step's index, name, error and retry, with the bodies of those before it, and no step after it runs", (t) => {
@@ -965,7 +942,7 @@ test("without OMNI_DELIVER_SESSION_PID the lock holds the nearest ancestor that 
   assert.deepEqual([directPid, readLock(dirs).pid], [process.pid, process.pid]);
 });
 
-// ---- start: ignored files, the deliver branch, the checks, the lane -----------------
+// ---- start: ignored files, the deliver branch, the delivery worktree -----------------
 
 test("start adds .omni/ to .git/info/exclude when nothing ignores it, and only once", (t) => {
   const dirs = scratch(t);
@@ -1003,15 +980,17 @@ test("start creates deliver/<slug> at the checkout's HEAD when it is missing, th
   assert.ok(body.log.includes(`deliver/link-a-folder--v2 created at ${head.slice(0, 7)}, the checkout's HEAD`), body.log.join("\n"));
 });
 
-test("start fast-forwards deliver/<slug> to the checkout's HEAD when HEAD is ahead of it", (t) => {
+test("start fast-forwards deliver/<slug> to the checkout's HEAD when HEAD is ahead of it, inside the delivery worktree, and the landed ref moves with it", (t) => {
   const dirs = scratch(t);
   const old = sha(dirs, "HEAD");
-  git(dirs.repo, "branch", "deliver/board");
+  start(dirs);
+  rmSync(dirs.lock);
   const head = commit(dirs.repo, "main.rs");
 
-  const body = start(dirs);
+  const body = start(dirs, { op: "start-2" });
 
-  assert.deepEqual([sha(dirs, "refs/heads/deliver/board"), body.tip], [head, head]);
+  assert.deepEqual([sha(dirs, "refs/heads/deliver/board"), sha(dirs, landedRef), body.tip], [head, head, head]);
+  assert.deepEqual(where(work(dirs)), [head, "deliver/board", ""]);
   assert.ok(body.log.includes(`deliver/board fast-forwarded from ${old.slice(0, 7)} to ${head.slice(0, 7)}, the checkout's HEAD`), body.log.join("\n"));
 });
 
@@ -1022,11 +1001,11 @@ test("start keeps deliver/<slug> where it is when it is ahead of the checkout's 
 
   const body = start(dirs);
 
-  assert.deepEqual([sha(dirs, "refs/heads/deliver/board"), body.tip, sha(dirs, "HEAD")], [landed, landed, head]);
+  assert.deepEqual([sha(dirs, "refs/heads/deliver/board"), sha(dirs, landedRef), body.tip, sha(dirs, "HEAD")], [landed, landed, landed, head]);
   assert.ok(body.log.includes(`deliver/board kept at ${landed.slice(0, 7)}, ahead of the checkout's HEAD ${head.slice(0, 7)}`), body.log.join("\n"));
 });
 
-test("start stops with 'merge first' when deliver/<slug> and the checkout's HEAD have diverged, before any work: no lock left, nothing asked of the board but its tasks, the branch untouched and no lane", (t) => {
+test("start stops with 'merge first' when deliver/<slug> and the checkout's HEAD have diverged, before any work: no lock left, nothing asked of the board but its tasks, the branch untouched and no delivery worktree", (t) => {
   const dirs = scratch(t, [story("US-1", { status: "review", holder: { run: "run-old", stage: "review" } })]);
   const landed = landOn(dirs, "deliver/board", "landed.rs");
   commit(dirs.repo, "main.rs");
@@ -1039,15 +1018,7 @@ test("start stops with 'merge first' when deliver/<slug> and the checkout's HEAD
   // The only call is the read of the board that tells a setup run from another.
   assert.deepEqual(dirs.state().calls.map((c) => c.argv.slice(0, 2).join(" ")), ["story list"]);
   assert.equal(sha(dirs, "refs/heads/deliver/board"), landed);
-  assert.equal(existsSync(dirs.lane), false);
-});
-
-test("start gives the checks fast, stack_up, stack, stack_reset, seed and lint as omni checks has them, each an empty string when unset", (t) => {
-  const dirs = scratch(t, [], [], { checks: { fast: "make fast", stack: "make stack", stack_reset: "make stack-down", seed: "make seed NAME=x" } });
-
-  const body = start(dirs);
-
-  assert.deepEqual(body.checks, { fast: "make fast", stack_up: "", stack: "make stack", stack_reset: "make stack-down", seed: "make seed NAME=x", lint: "" });
+  assert.equal(existsSync(work(dirs)), false);
 });
 
 test("start gives as setup the first app-level architecture doc titled Setup in any letter case that the project's doc list gives, read with --global; a doc of a track, a feature or a part, another pillar or another title is not it, and with none setup is null", (t) => {
@@ -1068,6 +1039,14 @@ test("start gives as setup the first app-level architecture doc titled Setup in 
   assert.equal(body.setup, "d-setup");
   assert.equal(start(bare).setup, null);
   assert.ok(dirs.state().calls.some((c) => c.argv.join(" ") === "doc list --global --json"), JSON.stringify(dirs.state().calls.map((c) => c.argv)));
+});
+
+test("start gives as rig the track's architecture doc titled Test rig, which omni-proof writes, and null with none", (t) => {
+  const dirs = scratch(t, [], [], { docList: [{ id: "d-rig", kind: "html", pillar: "architecture", title: "Test rig" }] });
+  const bare = scratch(t, [], [], { docList: [{ id: "d-ops", kind: "html", pillar: "architecture", title: "Operations" }] });
+
+  assert.equal(start(dirs).rig, "d-rig");
+  assert.equal(start(bare).rig, null);
 });
 
 test("start gives as how the IDs of the track's docs titled Operations with pillar architecture and Tables with pillar db, or null for one it lacks, and null for both when the docs cannot be listed, which it logs", (t) => {
@@ -1098,62 +1077,67 @@ test("a start whose behaviour list fails goes on with tree false, so questions g
   assert.ok(down.log.some((l) => l.includes("behaviour list is down")), down.log.join("\n"));
 });
 
-test("a start whose checks cannot be read stops before any work and leaves no lock, and is not tried again: a repeat would read the same configuration", (t) => {
-  const dirs = scratch(t, [story("US-1", { status: "review", holder: { run: "run-old", stage: "review" } })], [], { checks: null });
+test("a start in a repository without .omni.toml succeeds, with no checks in its body or in run.json, and asks omni for none: the repository's scripts, which the track's Test rig names, are what the agents run", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
 
   const body = start(dirs);
 
-  assert.deepEqual([body.ok, body.retry], [false, false]);
-  assert.match(body.error, /^the checks could not be read: /);
-  assert.equal(existsSync(dirs.lock), false);
-  assert.deepEqual(dirs.writes(), []);
-  assert.equal(git(dirs.repo, "branch", "--list", "deliver/*"), "");
+  assert.equal(existsSync(join(dirs.repo, ".omni.toml")), false);
+  assert.equal(body.ok, true, body.error);
+  assert.equal(Object.hasOwn(body, "checks"), false);
+  assert.equal(Object.hasOwn(JSON.parse(readFileSync(runFile(dirs, body.run, "run.json"), "utf8")), "checks"), false);
+  assert.equal(dirs.state().calls.some((c) => c.argv[0] === "checks"), false);
 });
 
-test("start creates the lane worktree <stories dir>/_lane, detached at the tip of deliver/<slug>, when it is missing", (t) => {
+test("start makes the delivery worktree <stories dir>/_deliver when it is missing, with deliver/<slug> checked out at its tip, and puts refs/omni/landed/<slug> there; the checkout is untouched", (t) => {
   const dirs = scratch(t);
   const landed = landOn(dirs, "deliver/board", "landed.rs");
+  const head = sha(dirs, "HEAD");
 
   const body = start(dirs);
 
-  assert.equal(body.lane, dirs.lane);
-  assert.deepEqual([git(dirs.lane, "rev-parse", "HEAD").trim(), git(dirs.lane, "rev-parse", "--abbrev-ref", "HEAD").trim()], [landed, "HEAD"]);
+  assert.equal(body.dir, work(dirs));
+  assert.deepEqual(where(work(dirs)), [landed, "deliver/board", ""]);
+  assert.deepEqual([sha(dirs, landedRef), body.tip], [landed, landed]);
+  assert.deepEqual([sha(dirs, "HEAD"), git(dirs.repo, "rev-parse", "--abbrev-ref", "HEAD").trim(), git(dirs.repo, "status", "--porcelain")], [head, "main", ""]);
 });
 
-test("start cleans an existing lane worktree with reset --hard and clean -fd: edits and untracked files go, ignored files and its HEAD stay", (t) => {
+test("start puts a delivery worktree with no task in progress in order, on deliver/<slug> at the landed commit, with reset --hard and clean -fd: edits, untracked files, a detached HEAD and a commit that never landed go, and ignored files stay", (t) => {
   const dirs = scratch(t);
   writeFileSync(join(dirs.repo, ".gitignore"), ".omni/\ntarget/\n");
   git(dirs.repo, "commit", "-q", "-am", "ignore target");
-  start(dirs);
-  const head = git(dirs.lane, "rev-parse", "HEAD").trim();
-  writeFileSync(join(dirs.lane, "README"), "edited\n");
-  mkdirSync(join(dirs.lane, "stray"));
-  writeFileSync(join(dirs.lane, "stray", "notes"), "untracked\n");
-  mkdirSync(join(dirs.lane, "target"));
-  writeFileSync(join(dirs.lane, "target", "build.out"), "warm cache\n");
+  const { tip } = start(dirs);
+  const dir = work(dirs);
+  commit(dir, "unlanded.rs");
+  git(dir, "checkout", "-q", "--detach");
+  writeFileSync(join(dir, "README"), "edited\n");
+  mkdirSync(join(dir, "stray"));
+  writeFileSync(join(dir, "stray", "notes"), "untracked\n");
+  mkdirSync(join(dir, "target"));
+  writeFileSync(join(dir, "target", "build.out"), "warm cache\n");
 
   start(dirs, { op: "start-2", force: true });
 
-  assert.equal(readFileSync(join(dirs.lane, "README"), "utf8"), "app\n");
-  assert.equal(existsSync(join(dirs.lane, "stray")), false);
-  assert.equal(readFileSync(join(dirs.lane, "target", "build.out"), "utf8"), "warm cache\n");
-  assert.equal(git(dirs.lane, "rev-parse", "HEAD").trim(), head);
+  assert.equal(readFileSync(join(dir, "README"), "utf8"), "app\n");
+  assert.equal(existsSync(join(dir, "stray")), false);
+  assert.equal(readFileSync(join(dir, "target", "build.out"), "utf8"), "warm cache\n");
+  assert.deepEqual([where(dir), sha(dirs, "refs/heads/deliver/board"), sha(dirs, landedRef)], [[tip, "deliver/board", ""], tip, tip]);
 });
 
-test("a directory in the lane worktree's place that is not a worktree of the checkout stops the start, and is left as it is", (t) => {
+test("a directory in the delivery worktree's place that is not a worktree of the checkout stops the start, and is left as it is", (t) => {
   const dirs = scratch(t);
-  mkdirSync(dirs.lane, { recursive: true });
-  writeFileSync(join(dirs.lane, "notes"), "mine\n");
+  mkdirSync(work(dirs), { recursive: true });
+  writeFileSync(join(work(dirs), "notes"), "mine\n");
 
   const body = start(dirs);
 
   assert.equal(body.ok, false);
-  assert.equal(body.error, `${dirs.lane} is not a worktree of ${dirs.repo}, so it cannot be the lane worktree; move it away`);
-  assert.equal(readFileSync(join(dirs.lane, "notes"), "utf8"), "mine\n");
+  assert.equal(body.error, `${work(dirs)} is not a worktree of ${dirs.repo}, so it cannot be the delivery worktree; move it away`);
+  assert.equal(readFileSync(join(work(dirs), "notes"), "utf8"), "mine\n");
   assert.equal(existsSync(dirs.lock), false);
 });
 
-test("a lane folder that lost its .git file inside an enclosing repository stops the start, and neither that repository nor the folder is touched", (t) => {
+test("a delivery folder that lost its .git file inside an enclosing repository stops the start, and neither that repository nor the folder is touched", (t) => {
   const dirs = scratch(t);
   // The checkout sits in a repository of its own, as in a monorepo folder or a home kept in git.
   git(dirs.root, "init", "-q", "-b", "main");
@@ -1164,17 +1148,147 @@ test("a lane folder that lost its .git file inside an enclosing repository stops
   git(dirs.root, "commit", "-q", "-m", "outer");
   start(dirs);
   rmSync(dirs.lock);
-  rmSync(join(dirs.lane, ".git"));
-  mkdirSync(join(dirs.lane, "target"));
-  writeFileSync(join(dirs.lane, "target", "cache.bin"), "warm\n");
+  const dir = work(dirs);
+  rmSync(join(dir, ".git"));
+  mkdirSync(join(dir, "target"));
+  writeFileSync(join(dir, "target", "cache.bin"), "warm\n");
   writeFileSync(join(dirs.root, "notes.txt"), "uncommitted work\n");
 
   const body = start(dirs, { op: "start-2" });
 
   assert.equal(body.ok, false);
-  assert.equal(body.error, `${dirs.lane} is not a worktree of ${dirs.repo}, so it cannot be the lane worktree; move it away`);
+  assert.equal(body.error, `${dir} is not a worktree of ${dirs.repo}, so it cannot be the delivery worktree; move it away`);
   assert.equal(readFileSync(join(dirs.root, "notes.txt"), "utf8"), "uncommitted work\n");
-  assert.deepEqual([readFileSync(join(dirs.lane, "target", "cache.bin"), "utf8"), readFileSync(join(dirs.lane, "README"), "utf8")], ["warm\n", "app\n"]);
+  assert.deepEqual([readFileSync(join(dir, "target", "cache.bin"), "utf8"), readFileSync(join(dir, "README"), "utf8")], ["warm\n", "app\n"]);
+});
+
+test("start refuses, naming the folder, when deliver/<slug> is checked out anywhere but in the delivery worktree, in the checkout itself or in another worktree: no lock is left, and no delivery worktree is made", (t) => {
+  const main = scratch(t);
+  git(main.repo, "checkout", "-q", "-b", "deliver/board");
+  const other = scratch(t);
+  const elsewhere = join(other.root, "look");
+  git(other.repo, "worktree", "add", "-q", "-b", "deliver/board", elsewhere);
+
+  const [a, b] = [start(main), start(other)];
+
+  const refused = (dirs, at) => `deliver/board is checked out in ${at}: the run builds on that branch in ${work(dirs)}, and a branch is checked out in one worktree at a time; check another branch out in ${at}, then start again`;
+  assert.deepEqual([a.ok, a.retry, a.error], [false, false, refused(main, main.repo)]);
+  assert.deepEqual([b.ok, b.retry, b.error], [false, false, refused(other, elsewhere)]);
+  assert.deepEqual([existsSync(main.lock), existsSync(other.lock), existsSync(work(main)), existsSync(work(other))], [false, false, false, false]);
+});
+
+test("a start that finds a task in progress in the delivery worktree, the one its record names, leaves the folder as it is, with its commits, what is uncommitted and what is checked out; deliver/<slug> and the landed ref do not move, though the checkout's HEAD is ahead, and the log says which task is open", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  writeFileSync(join(dir, "wip.rs"), "wip\n");
+  rmSync(dirs.lock);
+  commit(dirs.repo, "main.rs");
+
+  const body = start(dirs, { op: "start-2" });
+
+  assert.deepEqual([body.ok, body.tip], [true, base]);
+  assert.deepEqual([where(dir), sha(dirs, "refs/heads/deliver/board"), sha(dirs, landedRef), taskOf(dirs)], [[head, "deliver/board", "?? wip.rs\n"], head, base, { key: "US-1", base }]);
+  assert.ok(body.log.includes(`US-1 is open in ${dir}, as an earlier run left it: deliver/board stays as it is, and the run takes US-1 up first`), body.log.join("\n"));
+});
+
+test("one delivery worktree serves every track of the repository: a start on another track takes the task a run left open in it off that run's branch, as task-shelve does, with its commits kept on story/<key>, and checks its own branch out there", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  writeFileSync(join(dir, "wip.rs"), "wip\n");
+  rmSync(dirs.lock);
+
+  const body = start(dirs, { op: "start-2", track: "other" });
+
+  assert.equal(body.ok, true, body.error);
+  assert.deepEqual([sha(dirs, "refs/heads/story/US-1"), sha(dirs, "refs/omni/base/US-1"), sha(dirs, "refs/heads/deliver/board"), existsSync(taskFile(dirs))], [head, base, base, false]);
+  assert.deepEqual(where(dir), [sha(dirs, "HEAD"), "deliver/other", ""]);
+  assert.ok(body.log.includes(`US-1, which a run of another track left open in ${dir}, is off deliver/board: 1 commit kept on story/US-1`), body.log.join("\n"));
+});
+
+// ---- start: what a run from before the delivery worktree left ---------------------------
+
+test("the first start after a run from before the delivery worktree makes the lane worktree <stories dir>/_lane the delivery worktree, by a move that keeps its ignored files, with deliver/<slug> checked out at its tip and without what was uncommitted in it, and removes the tip worktree", (t) => {
+  const dirs = scratch(t);
+  writeFileSync(join(dirs.repo, ".gitignore"), ".omni/\ntarget/\n");
+  git(dirs.repo, "commit", "-q", "-am", "ignore target");
+  const tip = landOn(dirs, "deliver/board", "landed.rs");
+  const tipDir = join(dirs.root, "app-stories", "_tip");
+  git(dirs.repo, "worktree", "add", "-q", "--detach", dirs.lane, "HEAD");
+  git(dirs.repo, "worktree", "add", "-q", "--detach", tipDir, tip);
+  mkdirSync(join(dirs.lane, "target"));
+  writeFileSync(join(dirs.lane, "target", "build.out"), "warm cache\n");
+  writeFileSync(join(dirs.lane, "stray.txt"), "untracked\n");
+
+  const body = start(dirs);
+
+  assert.deepEqual([body.ok, body.dir, body.tip], [true, work(dirs), tip]);
+  assert.deepEqual([existsSync(dirs.lane), existsSync(tipDir)], [false, false]);
+  assert.deepEqual([where(work(dirs)), sha(dirs, landedRef)], [[tip, "deliver/board", ""], tip]);
+  assert.equal(readFileSync(join(work(dirs), "target", "build.out"), "utf8"), "warm cache\n");
+  assert.deepEqual(git(dirs.repo, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")), [`worktree ${dirs.repo}`, `worktree ${work(dirs)}`]);
+  assert.ok(body.log.includes(`${dirs.lane}, the lane worktree, is now the delivery worktree ${work(dirs)}`) && body.log.includes(`Removed ${tipDir}, a worktree from before the delivery worktree`), body.log.join("\n"));
+});
+
+test("the first start after a run from before the delivery worktree removes a task's worktree with nothing uncommitted and keeps its branch story/<key>, whose base, refs/omni/base/<key>, becomes its merge-base with deliver/<slug>, so that task-open brings its commits back onto what landed since; a branch of a key that is no task of the track gets no base", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const fork = landOn(dirs, "deliver/board", "landed.rs");
+  const wt = join(dirs.root, "app-stories", "US-1");
+  git(dirs.repo, "worktree", "add", "-q", "-b", "story/US-1", wt, fork);
+  const kept = commit(wt, "badge.rs");
+  git(dirs.repo, "branch", "story/OTHER-1", kept);
+  const tip = landOn(dirs, "deliver/board", "later.rs");
+
+  const { run, log } = start(dirs);
+  const opened = step(dirs, run, "task-open", { key: "US-1" });
+
+  assert.deepEqual([existsSync(wt), sha(dirs, "refs/heads/story/US-1"), sha(dirs, "refs/omni/base/US-1")], [false, kept, fork]);
+  assert.equal(git(dirs.repo, "for-each-ref", "refs/omni/base/OTHER-1"), "");
+  assert.ok(log.includes(`Removed ${wt}, a worktree from before the delivery worktree`), log.join("\n"));
+  assert.deepEqual(pick(opened), { ok: true, dir: work(dirs), base: tip, restored: true });
+  assert.deepEqual(subjects(work(dirs), `${tip}..HEAD`), ["feat: badge.rs"]);
+});
+
+test("a task's worktree from before the delivery worktree that has uncommitted changes refuses the start, with its path and its files: no lock is left, and the worktree, the lane and the branches stay as they were", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const wt = join(dirs.root, "app-stories", "US-1");
+  git(dirs.repo, "worktree", "add", "-q", "-b", "story/US-1", wt);
+  writeFileSync(join(wt, "wip.rs"), "wip\n");
+  git(dirs.repo, "worktree", "add", "-q", "--detach", dirs.lane, "HEAD");
+
+  const body = start(dirs);
+
+  assert.deepEqual([body.ok, body.retry, body.error], [false, false, `${wt}, the worktree of a task from before the delivery worktree, has uncommitted changes in 1 file (wip.rs): commit them on story/US-1 or discard them, then start again`]);
+  assert.deepEqual([existsSync(dirs.lock), existsSync(dirs.lane), existsSync(work(dirs)), readFileSync(join(wt, "wip.rs"), "utf8"), git(dirs.repo, "branch", "--list", "deliver/*")], [false, true, false, "wip\n", ""]);
+});
+
+test("a branch story/<key> that a run from before the delivery worktree cut before a restart gets as its base the tip that restart replaced, which .omni/replaced-<slug> lists, not its merge-base with what landed since: task-open brings back the task's own commits only", (t) => {
+  const dirs = scratch(t, [story("US-1"), story("US-2")]);
+  // US-1 landed in two commits; US-2 was cut after them and has work of its own.
+  const first = landOn(dirs, "deliver/board", "badge.rs");
+  git(dirs.repo, "branch", "story/US-2", first);
+  const wt = join(dirs.root, "old-US-2");
+  git(dirs.repo, "worktree", "add", "-q", wt, "story/US-2");
+  writeFileSync(join(wt, "badge.rs"), "badge.rs, counted\n");
+  git(wt, "commit", "-q", "-am", "feat: count badges");
+  const old = git(wt, "rev-parse", "HEAD").trim();
+  commit(wt, "count.rs");
+  git(dirs.repo, "worktree", "remove", wt);
+  // The pull request was merged by squash, and a run from before started deliver/board again at it.
+  writeFileSync(join(dirs.repo, "badge.rs"), "badge.rs, counted\n");
+  git(dirs.repo, "add", "badge.rs");
+  git(dirs.repo, "commit", "-q", "-m", "feat: board (#2)");
+  git(dirs.repo, "branch", "-f", "deliver/board", "HEAD");
+  mkdirSync(join(dirs.repo, ".omni"), { recursive: true });
+  writeFileSync(join(dirs.repo, ".omni", "replaced-board"), `${old}\n`);
+
+  const { run, tip } = start(dirs);
+  const body = step(dirs, run, "task-open", { key: "US-2" });
+
+  assert.equal(sha(dirs, "refs/omni/base/US-2"), old);
+  assert.deepEqual(pick(body), { ok: true, dir: work(dirs), base: tip, restored: true });
+  assert.deepEqual(subjects(work(dirs), `${tip}..HEAD`), ["feat: count.rs"]);
 });
 
 // root writes anywhere, so a folder it may not write takes another user.
@@ -1193,7 +1307,7 @@ test("a start that cannot write the stories folder beside the checkout stops bef
 
 // ---- start: reconcile ---------------------------------------------------------------
 
-test("start releases the stories another run holds, and the working ones nobody holds, to their waiting states, keeping an implementing story's worktree, and lists them; of the track's stories it gives only their keys and counts, since outputs stay small", (t) => {
+test("start releases the stories another run holds, and the working ones nobody holds, to their waiting states, and lists them; of the track's stories it gives only their keys and counts, since outputs stay small", (t) => {
   const dirs = scratch(t, [
     story("US-1", { status: "review", holder: { run: "run-old", stage: "review" } }),
     story("US-2", { status: "testing", holder: { run: "run-old", stage: "testing" } }),
@@ -1201,16 +1315,12 @@ test("start releases the stories another run holds, and the working ones nobody 
     story("US-4", { status: "review" }),
     story("US-5", { status: "implemented", blocked: true }),
   ]);
-  const wt = join(dirs.root, "app-stories", "US-3");
-  git(dirs.repo, "worktree", "add", "-q", "-b", "story/US-3", wt);
-  commit(wt, "work.rs");
 
   const body = start(dirs);
 
   assert.deepEqual(body.released, [{ key: "US-1", status: "implemented" }, { key: "US-2", status: "reviewed" }, { key: "US-3", status: "backlog" }, { key: "US-4", status: "implemented" }]);
   assert.deepEqual(dirs.state().calls.filter((c) => c.argv[1] === "release").map((c) => c.argv[c.argv.indexOf("--run") + 1]), [body.run, body.run, body.run, body.run]);
   assert.deepEqual(body.stories, { keys: ["US-1", "US-2", "US-3", "US-4", "US-5"], counts: { implemented: 3, reviewed: 1, backlog: 1 }, blocked: 1 });
-  assert.equal(readFileSync(join(wt, "work.rs"), "utf8"), "work.rs\n");
 });
 
 // ---- start: a folder without a repository ---------------------------------------------
@@ -1229,19 +1339,19 @@ function startIn(dirs, cwd) {
   return JSON.parse(r.stdout).body;
 }
 
-test("start in a folder that is no git repository, with a backlog task Set up the project, takes the lock, creates the Run thread and the stories folder, and does nothing with git: branch, tip and lane null, six empty checks", (t) => {
+test("start in a folder that is no git repository, with a backlog task Set up the project, takes the lock, creates the Run thread and the stories folder, and does nothing with git: branch, tip and dir null, and no checks", (t) => {
   const dirs = noRepo(scratch(t, [setupStory("US-1"), story("US-2", { blocked_by: ["US-1"] })]));
 
   const body = start(dirs);
 
   assert.equal(body.ok, true, body.error);
-  assert.deepEqual([body.root, body.setupTask, body.branch, body.tip, body.lane, body.base], [dirs.repo, "US-1", null, null, null, null]);
-  assert.deepEqual(body.checks, { fast: "", stack_up: "", stack: "", stack_reset: "", seed: "", lint: "" });
+  assert.deepEqual([body.root, body.setupTask, body.branch, body.tip, body.dir, body.base], [dirs.repo, "US-1", null, null, null, null]);
+  assert.equal(Object.hasOwn(body, "checks"), false);
   assert.equal(readLock(dirs).run, body.run);
   assert.ok(dirs.state().threads.some((th) => th.id === body.thread && th.title === `Run ${body.run}`));
   assert.ok(existsSync(join(dirs.root, "app-stories")));
   assert.equal(existsSync(join(dirs.repo, ".git")), false);
-  assert.equal(existsSync(dirs.lane), false);
+  assert.equal(existsSync(work(dirs)), false);
   assert.equal(dirs.state().calls.some((c) => c.argv[0] === "checks"), false);
 });
 
@@ -1259,17 +1369,17 @@ test("start in a folder without a repository refuses when the track has no task 
   }
 });
 
-test("start in a repository whose task set up the project, in any letter case, is not done gives its key as setupTask, and creates no deliver/<slug>, no lane worktree and reads no checks; without that task setupTask is null and base the branch checked out", (t) => {
+test("start in a repository whose task set up the project, in any letter case, is not done gives its key as setupTask, and creates no deliver/<slug>, no delivery worktree and reads no checks; without that task setupTask is null and base the branch checked out", (t) => {
   const setup = scratch(t, [story("US-1", { title: "SET UP the Project", status: "implementing" }), story("US-2")]);
   const plain = scratch(t, [setupStory("US-1", { status: "done" })]);
 
   const [s, p] = [start(setup), start(plain)];
 
-  assert.deepEqual([s.ok, s.setupTask, s.branch, s.lane, s.base], [true, "US-1", null, null, "main"]);
+  assert.deepEqual([s.ok, s.setupTask, s.branch, s.dir, s.base], [true, "US-1", null, null, "main"]);
   assert.equal(git(setup.repo, "branch", "--list", "deliver/*"), "");
-  assert.equal(existsSync(setup.lane), false);
+  assert.equal(existsSync(work(setup)), false);
   assert.equal(setup.state().calls.some((c) => c.argv[0] === "checks"), false);
-  assert.deepEqual([p.ok, p.setupTask, p.branch, p.lane, p.base], [true, null, "deliver/board", plain.lane, "main"]);
+  assert.deepEqual([p.ok, p.setupTask, p.branch, p.dir, p.base], [true, null, "deliver/board", work(plain), "main"]);
 });
 
 test("a setup run whose omni link matches a folder inside the checkout, not its top, works in that folder: the lock and the stories folder go there; started elsewhere it is refused; a run that is no setup run keeps the checkout's top", (t) => {
@@ -1298,7 +1408,7 @@ test("a setup run whose omni link matches a folder inside the checkout, not its 
 
 // A setup run in a folder without a repository, and what its setup task makes there.
 function setupRun(t, stories = [setupStory("US-1")], extra = {}) {
-  const dirs = noRepo(scratch(t, stories, [], { checks: null, ...extra }));
+  const dirs = noRepo(scratch(t, stories, [], extra));
   const body = start(dirs);
   assert.equal(body.ok, true, body.error);
   return { dirs, run: body.run };
@@ -1309,7 +1419,7 @@ function gitInit(dirs) {
   git(dirs.repo, "config", "user.name", "Test");
 }
 
-test("setup-check answers not_ready with the first reason that holds: no repository, no commit, uncommitted changes outside .omni/, no fast command; then ready with HEAD and the checks, which go into run.json, and .omni/ into .git/info/exclude", (t) => {
+test("setup-check answers not_ready with the first reason that holds: no repository, no commit, uncommitted changes outside .omni/; then ready with HEAD, in a repository without .omni.toml too, with no checks in its body or in run.json, and .omni/ into .git/info/exclude", (t) => {
   const { dirs, run } = setupRun(t);
   const reason = () => step(dirs, run, "setup-check", { key: "US-1" }).reason;
 
@@ -1323,35 +1433,14 @@ test("setup-check answers not_ready with the first reason that holds: no reposit
   git(dirs.repo, "add", ".");
   git(dirs.repo, "reset", "-q", ".omni");
   git(dirs.repo, "commit", "-q", "-m", "app");
-  const noFast = "omni checks gives no fast command: add fast to the [checks] table of .omni.toml";
-  assert.equal(reason(), noFast);
-  writeFileSync(join(dirs.repo, ".omni.toml"), "[checks]\nfast = \"\"\n");
-  git(dirs.repo, "add", ".omni.toml");
-  git(dirs.repo, "commit", "-q", "-m", "checks");
-  assert.equal(reason(), noFast);
-  writeFileSync(join(dirs.repo, ".omni.toml"), "[checks]\nfast = \"make check\"\n");
-  git(dirs.repo, "commit", "-q", "-am", "fast");
 
   const body = step(dirs, run, "setup-check", { key: "US-1" });
 
-  assert.deepEqual(pick(body), { ok: true, key: "US-1", outcome: "ready", head: sha(dirs, "HEAD"), checks: { fast: "make check", stack_up: "", stack: "", stack_reset: "", seed: "", lint: "" } });
+  assert.equal(existsSync(join(dirs.repo, ".omni.toml")), false);
+  assert.deepEqual(pick(body), { ok: true, key: "US-1", outcome: "ready", head: sha(dirs, "HEAD") });
   assert.match(readFileSync(join(dirs.repo, ".git", "info", "exclude"), "utf8"), /^\.omni\/$/m);
-  assert.equal(JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8")).checks.fast, "make check");
-});
-
-test("setup-check keeps the checks checks-set gave the run on top of those omni checks gives", (t) => {
-  const { dirs, run } = setupRun(t);
-  gitInit(dirs);
-  writeFileSync(join(dirs.repo, ".gitignore"), ".omni/\n");
-  writeFileSync(join(dirs.repo, ".omni.toml"), "[checks]\nfast = \"make check\"\nstack = \"make stack\"\n");
-  git(dirs.repo, "add", ".gitignore", ".omni.toml", "README");
-  git(dirs.repo, "commit", "-q", "-m", "setup");
-  step(dirs, run, "checks-set", { checks: { stack: "make e2e" } });
-
-  const body = step(dirs, run, "setup-check", { key: "US-1" });
-
-  assert.equal(body.outcome, "ready", body.reason);
-  assert.deepEqual([body.checks.fast, body.checks.stack], ["make check", "make e2e"]);
+  assert.equal(Object.hasOwn(JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8")), "checks"), false);
+  assert.equal(dirs.state().calls.some((c) => c.argv[0] === "checks"), false);
 });
 
 test("setup-land records the paths git ls-files gives as the task's files, ticks every criterion, a human check as pending, resolves its open findings and moves it to done; a repeat writes nothing twice", (t) => {
@@ -1374,9 +1463,9 @@ test("setup-land records the paths git ls-files gives as the task's files, ticks
   assert.deepEqual([s.findings[0].resolved, s.status], [true, "done"]);
 });
 
-test("repo-open creates deliver/<slug> at HEAD and the lane worktree, and gives the checks, base as the branch checked out and setup as the project-level Setup doc of pillar architecture, else null", (t) => {
+test("repo-open creates deliver/<slug> at HEAD and the delivery worktree, with that branch checked out and the landed ref on it, and gives base as the branch checked out and setup as the project-level Setup doc of pillar architecture, else null", (t) => {
   const docList = [{ id: "d0", kind: "html", pillar: "architecture", title: "Setup", track_id: "t1" }, { id: "d1", kind: "html", pillar: "spec", title: "Setup" }, { id: "d2", kind: "html", pillar: "architecture", title: "SETUP" }, { id: "d3", kind: "html", pillar: "architecture", title: "setup" }];
-  const { dirs, run } = setupRun(t, [setupStory("US-1"), story("US-2")], { docList, checks: { fast: "make check" } });
+  const { dirs, run } = setupRun(t, [setupStory("US-1"), story("US-2")], { docList });
   dirs.edit((s) => { s.stories[0].status = "done"; });
   gitInit(dirs);
   writeFileSync(join(dirs.repo, ".gitignore"), ".omni/\n");
@@ -1385,11 +1474,12 @@ test("repo-open creates deliver/<slug> at HEAD and the lane worktree, and gives 
 
   const body = step(dirs, run, "repo-open", {});
 
-  assert.deepEqual([body.ok, body.branch, body.tip, body.lane, body.base, body.setup], [true, "deliver/board", sha(dirs, "HEAD"), dirs.lane, "main", "d2"]);
-  assert.equal(body.checks.fast, "make check");
+  assert.deepEqual([body.ok, body.branch, body.tip, body.dir, body.base, body.setup], [true, "deliver/board", sha(dirs, "HEAD"), work(dirs), "main", "d2"]);
+  assert.equal(Object.hasOwn(body, "checks"), false);
   assert.equal(sha(dirs, "refs/heads/deliver/board"), sha(dirs, "HEAD"));
-  assert.equal(git(dirs.lane, "rev-parse", "HEAD").trim(), sha(dirs, "HEAD"));
-  assert.equal(JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8")).tip, sha(dirs, "HEAD"));
+  assert.deepEqual([where(work(dirs)), sha(dirs, landedRef)], [[sha(dirs, "HEAD"), "deliver/board", ""], sha(dirs, "HEAD")]);
+  const info = JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8"));
+  assert.deepEqual([info.tip, info.base], [sha(dirs, "HEAD"), "main"]);
   dirs.edit((s) => { s.docList = []; });
   assert.equal(step(dirs, run, "repo-open", {}).setup, null);
 });
@@ -1427,16 +1517,26 @@ test("list gives, of the other stories, only those the script takes up where the
   assert.equal(body.stories, undefined);
 });
 
-test("list gives the pickable stories with a worktree from an earlier attempt first, then in the board's order: priority, then how many open stories each one unblocks, then number", (t) => {
+test("list gives the task in progress in the delivery worktree first, in the list it is in, and as open, listed or not; the pickable stories besides in the board's order: priority, then how many open stories each one unblocks, then number", (t) => {
   const dirs = scratch(t, [story("US-1"), story("US-2", { priority: 1 }), story("US-3"), story("US-4"), story("US-5", { blocked_by: ["US-4"] }), story("US-6")]);
   const { run } = start(dirs);
-  // US-6 kept the worktree of an attempt that failed; US-1 has a folder that is not a worktree.
-  storyWork(dirs, run, "US-6");
-  mkdirSync(join(dirs.root, "app-stories", "US-1"));
+  const before = step(dirs, run, "list");
+  // A run that died left US-6 open in the delivery worktree.
+  taskWork(dirs, run, "US-6");
+  const waiting = scratch(t, [story("US-1", { status: "implemented" }), story("US-2", { status: "reviewed" }), story("US-3", { blocked: true })]);
+  const other = start(waiting).run;
+  taskWork(waiting, other, "US-2");
 
   const body = step(dirs, run, "list");
+  const reviewed = step(waiting, other, "list");
+  step(waiting, other, "task-shelve", { key: "US-2" });
+  taskWork(waiting, other, "US-3");
+  const blocked = step(waiting, other, "list");
 
-  assert.deepEqual(body.pickable, ["US-6", "US-2", "US-4", "US-1", "US-3"]);
+  assert.deepEqual([before.pickable, before.open], [["US-2", "US-4", "US-1", "US-3", "US-6"], undefined]);
+  assert.deepEqual([body.pickable, body.open], [["US-6", "US-2", "US-4", "US-1", "US-3"], ["US-6"]]);
+  assert.deepEqual([reviewed.waiting, reviewed.open], [[{ key: "US-2", status: "reviewed" }, { key: "US-1", status: "implemented" }], ["US-2"]]);
+  assert.deepEqual([blocked.waiting, blocked.pickable, blocked.open], [[{ key: "US-1", status: "implemented" }, { key: "US-2", status: "reviewed" }], [], ["US-3"]]);
 });
 
 test("context gives only the facts the script decides by, and no text of the story: the attempt, the status, blocked, clarified, how many criteria, which are test obligations by index, how many findings are open, used no attempt or came before the latest answer, the node IDs of its Covers lines in order, and the fnv1a of each decision's question", (t) => {
@@ -1614,23 +1714,63 @@ test("context gives as the write-back, for a story clarity has not checked, a cr
   assert.deepEqual(step(dirs, run, "context", { key: "US-1" }).writeBack, [1]);
 });
 
-test("park leaves a task that failed its third try in the backlog, not blocked, with no holder, its findings open and no thread, and removes its worktree and branch; a task that never had them and a repeat say removed too", (t) => {
+test("park leaves a task that failed its third try in the backlog, not blocked, with no holder, its findings open and no thread, and leaves the delivery worktree alone: the task-shelve that follows it takes the tries' commits off deliver/<slug> and keeps them on story/<key>; a repeat answers the same", (t) => {
   const findings = [1, 2, 3].map((n) => ({ stage: "review", text: `[attempt ${n}] Still blue`, files: [], resolved: false }));
   const dirs = scratch(t, [story("US-1", { status: "implemented", findings }), story("US-2", { findings })]);
   const { run } = start(dirs);
-  const wt = storyWork(dirs, run, "US-1");
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
   step(dirs, run, "claim", { key: "US-1", stage: "review" });
 
   const body = step(dirs, run, "park", { key: "US-1", opId: "park-US-1-1" });
   const again = step(dirs, run, "park", { key: "US-1", opId: "park-US-1-1" });
   const never = step(dirs, run, "park", { key: "US-2", opId: "park-US-2-1" });
+  const parkedAt = where(dir);
+  const shelved = step(dirs, run, "task-shelve", { key: "US-1" });
 
-  assert.deepEqual(pick(body), { ok: true, key: "US-1", attempt: 3, removed: true });
+  assert.deepEqual(pick(body), { ok: true, key: "US-1", attempt: 3 });
   assert.deepEqual(pick(again), pick(body));
-  assert.deepEqual(pick(never), { ok: true, key: "US-2", attempt: 3, removed: true });
+  assert.deepEqual(pick(never), { ok: true, key: "US-2", attempt: 3 });
   const parked = dirs.story("US-1");
   assert.deepEqual([parked.status, parked.blocked, parked.holder, parked.findings.map((f) => [f.text, f.resolved])], ["backlog", false, null, findings.map((f) => [f.text, false])]);
-  assert.deepEqual([existsSync(wt), git(dirs.repo, "branch", "--list", "story/US-1"), questions(dirs)], [false, "", []]);
+  assert.deepEqual([parkedAt, shelved.shelved, sha(dirs, "refs/heads/story/US-1"), where(dir), questions(dirs)], [[head, "deliver/board", ""], 1, head, [base, "deliver/board", ""], []]);
+  assert.equal(git(dirs.repo, "branch", "--list", "story/US-2"), "");
+});
+
+test("the next round of a parked task gets the commits of its tries back in the delivery worktree, from the branch its shelving kept, on top of what landed since, and task-open answers restored true", (t) => {
+  const findings = [1, 2, 3].map((n) => ({ stage: "review", text: `[attempt ${n}] Still blue`, files: [], resolved: false }));
+  const dirs = scratch(t, [story("US-1", { status: "implemented", findings })]);
+  const { run } = start(dirs);
+  const { dir } = taskWork(dirs, run, "US-1");
+  step(dirs, run, "claim", { key: "US-1", stage: "review" });
+  step(dirs, run, "park", { key: "US-1" });
+  step(dirs, run, "task-shelve", { key: "US-1" });
+  const landed = landOn(dirs, "deliver/board", "landed.rs");
+
+  const body = step(dirs, run, "task-open", { key: "US-1" });
+
+  assert.deepEqual(pick(body), { ok: true, dir, base: landed, restored: true });
+  assert.deepEqual([subjects(dir, `${landed}..HEAD`), git(dir, "rev-parse", "--abbrev-ref", "HEAD").trim(), readFileSync(join(dir, "badge.rs"), "utf8")], [["feat: badge.rs"], "deliver/board", "badge.rs\n"]);
+});
+
+test("what an older run left registered of a task's worktree does not stop the start: one whose folder is gone, with its registration locked, is unlocked and pruned, and a worktree of story/<key> in another folder, with nothing uncommitted, is removed; both branches stay, with their commits", (t) => {
+  const dirs = scratch(t, [story("US-1"), story("US-3")]);
+  // US-1: the folder gone, its registration locked, as a git worktree add that was stopped leaves it.
+  const gone = join(dirs.root, "app-stories", "US-1");
+  git(dirs.repo, "worktree", "add", "-q", "-b", "story/US-1", gone);
+  const goneWork = commit(gone, "badge.rs");
+  git(dirs.repo, "worktree", "lock", gone);
+  rmSync(gone, { recursive: true, force: true });
+  // US-3: story/US-3 checked out in the stories folder of a checkout that was moved.
+  const old = join(dirs.root, "old-stories", "US-3");
+  git(dirs.repo, "worktree", "add", "-q", "-b", "story/US-3", old, "main");
+  const oldWork = commit(old, "moved.rs");
+
+  const body = start(dirs);
+
+  assert.equal(body.ok, true, body.error);
+  assert.deepEqual(git(dirs.repo, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")), [`worktree ${dirs.repo}`, `worktree ${work(dirs)}`]);
+  assert.deepEqual([existsSync(old), sha(dirs, "refs/heads/story/US-1"), sha(dirs, "refs/heads/story/US-3")], [false, goneWork, oldWork]);
+  assert.deepEqual([sha(dirs, "refs/omni/base/US-1"), sha(dirs, "refs/omni/base/US-3")], [body.tip, body.tip]);
 });
 
 test("exhaust is no longer a step: the helper refuses it", (t) => {
@@ -1705,9 +1845,9 @@ test("a finding's text loses any attempt number it brings: an uncounted one can 
 test("files records a path that is not ASCII as it is, not quoted, and gives how many files, not their paths", (t) => {
   const dirs = scratch(t, [story("US-1")]);
   const { run } = start(dirs);
-  const wt = step(dirs, run, "worktree", { key: "US-1" }).path;
-  mkdirSync(join(wt, "docs"));
-  commit(wt, "docs/översikt.md");
+  const { dir } = step(dirs, run, "task-open", { key: "US-1" });
+  mkdirSync(join(dir, "docs"));
+  commit(dir, "docs/översikt.md");
 
   const body = step(dirs, run, "files", { key: "US-1" });
 
@@ -1715,17 +1855,21 @@ test("files records a path that is not ASCII as it is, not quoted, and gives how
   assert.deepEqual(dirs.story("US-1").files_changed, ["docs/översikt.md"]);
 });
 
-test("files sets the story's files_changed to what its branch changed since it left deliver/<slug>, not what landed there since", (t) => {
-  const dirs = scratch(t, [story("US-1")]);
+test("files sets the task's files_changed to what it committed in the delivery worktree since the landed commit it started from, not what landed before it nor what is uncommitted; a key that is not the task open there is refused for good, and writes nothing", (t) => {
+  const dirs = scratch(t, [story("US-1"), story("US-2")]);
   const { run } = start(dirs);
-  const wt = step(dirs, run, "worktree", { key: "US-1" }).path;
-  commit(wt, "board.rs");
   landOn(dirs, "deliver/board", "landed.rs");
+  const { dir } = step(dirs, run, "task-open", { key: "US-1" });
+  commit(dir, "board.rs");
+  writeFileSync(join(dir, "wip.rs"), "uncommitted\n");
 
   const body = step(dirs, run, "files", { key: "US-1" });
+  const other = step(dirs, run, "files", { key: "US-2" });
 
   assert.equal(body.files, 1);
   assert.deepEqual(dirs.story("US-1").files_changed, ["board.rs"]);
+  assert.deepEqual([other.ok, other.retry, other.error], [false, false, `US-2 is not the task open in ${dir}, US-1 is: task-open opens it`]);
+  assert.deepEqual(dirs.writes().filter((w) => w.startsWith("files ")), ["files US-1"]);
 });
 
 test("thread-open creates a thread on the track with its body posted from a file in the run's folder that is gone after; given a key, it links the thread from the story, keeping its links, and blocks it", (t) => {
@@ -1845,8 +1989,8 @@ test("retry-pass resolves every open finding of each task in the backlog, not bl
   ]);
   const { run } = start(dirs);
 
-  const body = step(dirs, run, "retry-pass", { opId: "retry-pass-1" });
-  const again = step(dirs, run, "retry-pass", { opId: "retry-pass-1" });
+  const body = step(dirs, run, "retry-pass", { opId: "retry-pass-1", tries: 3 });
+  const again = step(dirs, run, "retry-pass", { opId: "retry-pass-1", tries: 3 });
 
   assert.deepEqual(body.retried, ["US-1", "US-6"]);
   assert.deepEqual(pick(again), pick(body));
@@ -2035,134 +2179,7 @@ test("unblock-pass does not record again an answer that is already a decision of
   assert.deepEqual(dirs.story("US-1").decisions, [asked("Which red?", "q-1"), earlier]);
 });
 
-// ---- worktrees and waits ------------------------------------------------------------
-
-test("a new story worktree is cut from the tip of deliver/<slug>, not the checkout's HEAD, on the branch story/<key>", (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const landed = landOn(dirs, "deliver/board", "landed.rs");
-  const { run } = start(dirs);
-
-  const body = step(dirs, run, "worktree", { key: "US-1" });
-
-  const wt = join(dirs.root, "app-stories", "US-1");
-  assert.deepEqual(pick(body), { ok: true, key: "US-1", path: wt, branch: "story/US-1", created: true });
-  assert.deepEqual([git(wt, "rev-parse", "HEAD").trim(), git(wt, "rev-parse", "--abbrev-ref", "HEAD").trim()], [landed, "story/US-1"]);
-});
-
-test("an existing story worktree is kept, with its commits and what it left uncommitted", (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const { run } = start(dirs);
-  const wt = step(dirs, run, "worktree", { key: "US-1" }).path;
-  const head = commit(wt, "half.rs");
-  writeFileSync(join(wt, "wip.rs"), "wip\n");
-  landOn(dirs, "deliver/board", "landed.rs");
-
-  const body = step(dirs, run, "worktree", { key: "US-1" });
-
-  assert.equal(body.created, false);
-  assert.equal(git(wt, "rev-parse", "HEAD").trim(), head);
-  assert.equal(readFileSync(join(wt, "wip.rs"), "utf8"), "wip\n");
-});
-
-test("worktree keeps an existing folder only when it is a worktree of the checkout: a plain folder, or a worktree on another branch with no story/<key> to go back to, is an error, and stays as it is", (t) => {
-  const dirs = scratch(t, [story("US-1"), story("US-2")]);
-  const { run } = start(dirs);
-  const plain = join(dirs.root, "app-stories", "US-1");
-  mkdirSync(plain);
-  writeFileSync(join(plain, "notes"), "mine\n");
-  const other = join(dirs.root, "app-stories", "US-2");
-  git(dirs.repo, "worktree", "add", "-q", "-b", "elsewhere", other);
-
-  const bodies = [step(dirs, run, "worktree", { key: "US-1" }), step(dirs, run, "worktree", { key: "US-2" })];
-
-  assert.deepEqual(bodies.map((b) => [b.ok, b.error]), [
-    [false, `${plain} is not a worktree of ${dirs.repo} on story/US-1; move it away`],
-    [false, `${other} is not a worktree of ${dirs.repo} on story/US-2; move it away`],
-  ]);
-  assert.equal(readFileSync(join(plain, "notes"), "utf8"), "mine\n");
-  assert.equal(git(other, "rev-parse", "--abbrev-ref", "HEAD").trim(), "elsewhere");
-});
-
-test("a worktree step that finds story/<key> without its worktree makes the worktree again on that branch, so its commits stay, and answers created false: the story has earlier work", (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const { run } = start(dirs);
-  const wt = step(dirs, run, "worktree", { key: "US-1" }).path;
-  const work = commit(wt, "half.rs");
-  rmSync(wt, { recursive: true, force: true });
-
-  const body = step(dirs, run, "worktree", { key: "US-1" });
-
-  assert.deepEqual(pick(body), { ok: true, key: "US-1", path: wt, branch: "story/US-1", created: false });
-  assert.deepEqual([git(wt, "rev-parse", "HEAD").trim(), git(wt, "rev-parse", "--abbrev-ref", "HEAD").trim(), readFileSync(join(wt, "half.rs"), "utf8")], [work, "story/US-1", "half.rs\n"]);
-});
-
-test("a worktree an implementer left clean, with another branch or a detached HEAD checked out, goes back on story/<key>: the body names what it had and its commits not on story/<key>, oldest first, for a cherry-pick, and those commits stay where they are", (t) => {
-  const dirs = scratch(t, [story("US-1"), story("US-2")]);
-  const { run } = start(dirs);
-  const side = storyWork(dirs, run, "US-1");
-  const onStory = sha(dirs, "refs/heads/story/US-1");
-  git(side, "checkout", "-q", "-b", "side");
-  const first = commit(side, "first.rs");
-  const second = commit(side, "second.rs");
-  const loose = storyWork(dirs, run, "US-2");
-  git(loose, "checkout", "-q", "--detach");
-  const detached = commit(loose, "loose.rs");
-
-  const named = step(dirs, run, "worktree", { key: "US-1" });
-  const headless = step(dirs, run, "worktree", { key: "US-2" });
-
-  const one = (rev, file) => `${rev.slice(0, 7)} feat: ${file}`;
-  assert.deepEqual(pick(named), { ok: true, key: "US-1", path: side, branch: "story/US-1", created: false, head: "side", commits: [one(first, "first.rs"), one(second, "second.rs")], back: true, reason: `${side} had the branch side checked out, not story/US-1, which is what lands: the workflow checked story/US-1 out again. Bring over its 2 commits not on story/US-1 with git cherry-pick, oldest first: ${one(first, "first.rs")}; ${one(second, "second.rs")}.` });
-  assert.deepEqual(pick(headless), { ok: true, key: "US-2", path: loose, branch: "story/US-2", created: false, head: null, commits: [one(detached, "loose.rs")], back: true, reason: `${loose} had a detached HEAD at ${detached.slice(0, 7)} checked out, not story/US-2, which is what lands: the workflow checked story/US-2 out again. Bring over its 1 commit not on story/US-2 with git cherry-pick, oldest first: ${one(detached, "loose.rs")}.` });
-  assert.deepEqual([git(side, "rev-parse", "--abbrev-ref", "HEAD").trim(), git(side, "rev-parse", "HEAD").trim(), git(side, "status", "--porcelain"), sha(dirs, "refs/heads/side")], ["story/US-1", onStory, "", second]);
-  assert.deepEqual([git(loose, "rev-parse", "--abbrev-ref", "HEAD").trim(), git(loose, "cat-file", "-t", detached).trim()], ["story/US-2", "commit"]);
-});
-
-test("a worktree an implementer left with another branch or a detached HEAD checked out and work in progress stays as it is, back false, and the body says what to do first: commit or stash uncommitted changes, finish or abort a rebase in progress, remove an index.lock", (t) => {
-  const dirs = scratch(t, [story("US-1"), story("US-2"), story("US-3")]);
-  const { run } = start(dirs);
-  const changed = storyWork(dirs, run, "US-1");
-  git(changed, "checkout", "-q", "-b", "side");
-  const onSide = commit(changed, "side.rs");
-  writeFileSync(join(changed, "README"), "half done\n");
-  // US-2's implementer stopped in a rebase of its own, on a conflict, on a detached HEAD.
-  const stuck = step(dirs, run, "worktree", { key: "US-2" }).path;
-  writeFileSync(join(stuck, "README"), "the story's README\n");
-  git(stuck, "commit", "-q", "-am", "feat: README");
-  landOn(dirs, "deliver/board", "README");
-  assert.throws(() => git(stuck, "rebase", "deliver/board"));
-  const rebasing = git(stuck, "rev-parse", "HEAD").trim();
-  const locked = storyWork(dirs, run, "US-3");
-  git(locked, "checkout", "-q", "-b", "other");
-  const lock = join(dirs.repo, ".git", "worktrees", "US-3", "index.lock");
-  writeFileSync(lock, "");
-
-  const [left, mid, stopped] = ["US-1", "US-2", "US-3"].map((key) => step(dirs, run, "worktree", { key }));
-
-  const one = `${onSide.slice(0, 7)} feat: side.rs`;
-  assert.deepEqual(pick(left), { ok: true, key: "US-1", path: changed, branch: "story/US-1", created: false, head: "side", commits: [one], back: false, reason: `${changed} has the branch side checked out, not story/US-1, which is what lands, with uncommitted changes in 1 file (README), so the workflow left it as it is: commit or stash the changes, check story/US-1 out, bring over the 1 commit not on story/US-1 with git cherry-pick, oldest first (${one}), and commit the story's work there.` });
-  assert.deepEqual(pick(mid), { ok: true, key: "US-2", path: stuck, branch: "story/US-2", created: false, head: null, commits: [], back: false, reason: `${stuck} has a detached HEAD at ${rebasing.slice(0, 7)} checked out, not story/US-2, which is what lands, with a rebase of story/US-2 in progress, so the workflow left it as it is: finish the rebase or abort it, check story/US-2 out, and commit the story's work there.` });
-  assert.deepEqual(pick(stopped), { ok: true, key: "US-3", path: locked, branch: "story/US-3", created: false, head: "other", commits: [], back: false, reason: `${locked} has the branch other checked out, not story/US-3, which is what lands, with ${lock}, which a git command that was stopped left, so the workflow left it as it is: remove the index.lock once no git command runs there, check story/US-3 out, and commit the story's work there.` });
-  assert.deepEqual([git(changed, "rev-parse", "--abbrev-ref", "HEAD").trim(), readFileSync(join(changed, "README"), "utf8"), existsSync(join(dirs.repo, ".git", "worktrees", "US-2", "rebase-merge")), existsSync(lock)], ["side", "half done\n", true, true]);
-});
-
-test("a worktree step cut off while it put a worktree back on story/<key> is carried on by its repeat, which answers as the first try found it: the branch it had, and its commits to cherry-pick", async (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const { run } = start(dirs);
-  const wt = storyWork(dirs, run, "US-1");
-  git(wt, "checkout", "-q", "-b", "side");
-  const work = commit(wt, "side.rs");
-  // The switch back runs post-checkout once story/US-1 is checked out.
-  const held = hook(dirs, "post-checkout", "sleep 30");
-
-  await cutOff(t, dirs, run, "worktree", { opId: "wt-back", key: "US-1" }, () => git(wt, "rev-parse", "--abbrev-ref", "HEAD").trim() === "story/US-1");
-  rmSync(held);
-  const again = step(dirs, run, "worktree", { opId: "wt-back", key: "US-1" });
-
-  assert.deepEqual([again.ok, again.created, again.head, again.commits, again.back], [true, false, "side", [`${work.slice(0, 7)} feat: side.rs`], true]);
-  assert.match(again.reason, /^\S+ had the branch side checked out, not story\/US-1, which is what lands: the workflow checked story\/US-1 out again\. Bring over its 1 commit not on story\/US-1 with git cherry-pick/);
-  assert.deepEqual([git(wt, "rev-parse", "--abbrev-ref", "HEAD").trim(), git(wt, "status", "--porcelain")], ["story/US-1", ""]);
-});
+// ---- waits ------------------------------------------------------------------------------
 
 test("context says whether the clarity cache has a hash of the story, as clarified; a story version the old runner kept there is not one, since that runner recorded no test obligation", (t) => {
   const dirs = scratch(t, [story("US-1"), story("US-2"), story("US-3")]);
@@ -2240,9 +2257,31 @@ test("a story's clarity check is pending again when its text, criteria, decision
   assert.deepEqual(pendingAfter(spec({ other: "Changed elsewhere.", inner: "Badges are dark red.", tail: "They do not count." })), ["US-1"]);
 });
 
-// ---- the run's thread, its checks and its timings -------------------------------------
+test("what the run itself writes leaves a story's clarity check done: its links to the track's Operations and Tables docs, which the docs agent writes back to, and the decisions by agent; a human's decision and a change to another linked node still make it pending", (t) => {
+  const node = (id, text) => `<p data-omni-id="${id}" data-rev="1">${text}</p>`;
+  const docs = { "doc-spec": node("s1", "Badges are red."), "doc-ops": node("o1", "GET /badges"), "doc-tables": node("t1", "badges(id)") };
+  const docList = [{ id: "doc-spec", title: "Spec", pillar: "spec" }, { id: "doc-ops", title: "Operations", pillar: "architecture" }, { id: "doc-tables", title: "Tables", pillar: "db" }];
+  const links = [{ doc_id: "doc-spec", node_id: "s1", label: "spec" }, { doc_id: "doc-ops", node_id: "o1", label: "operation" }, { doc_id: "doc-tables", node_id: "t1", label: "table" }];
+  const dirs = scratch(t, [story("US-1", { text: "Show a badge.", links })], [], { docs, docList });
+  const { run, how } = start(dirs);
+  const pendingAfter = (change) => {
+    step(dirs, run, "clarity-record", { key: "US-1" });
+    dirs.edit(change);
+    return step(dirs, run, "clarity-pending").keys;
+  };
+  const us1 = (change) => (state) => change(state.stories.find((s) => s.key === "US-1"));
 
-test("start opens the run's thread on the track, named Run <run> as omni-deliver.js names it, returns it, and keeps it in run.json with the run's start, tip and checks", (t) => {
+  assert.deepEqual(how, { operations: "doc-ops", tables: "doc-tables" });
+  assert.deepEqual(pendingAfter((state) => { state.docs["doc-ops"] = node("o1", "GET /badges: {id, colour}"); }), []);
+  assert.deepEqual(pendingAfter((state) => { state.docs["doc-tables"] = node("t1", "badges(id, colour)"); }), []);
+  assert.deepEqual(pendingAfter(us1((s) => { s.decisions.push({ question: "Which helper?", choice: "badge_colour()", by: "agent" }); })), []);
+  assert.deepEqual(pendingAfter(us1((s) => { s.decisions.push({ question: "Which red?", choice: "#c00", by: "human" }); })), ["US-1"]);
+  assert.deepEqual(pendingAfter((state) => { state.docs["doc-spec"] = node("s1", "Badges are dark red."); }), ["US-1"]);
+});
+
+// ---- the run's thread and its timings -------------------------------------------------
+
+test("start opens the run's thread on the track, named Run <run> as omni-deliver.js names it, returns it, and keeps it in run.json with the run's start, tip, base and the track's how", (t) => {
   const dirs = scratch(t);
 
   const body = start(dirs);
@@ -2250,22 +2289,7 @@ test("start opens the run's thread on the track, named Run <run> as omni-deliver
   assert.deepEqual(dirs.state().threads.map((th) => [th.id, th.title, th.track, th.posts]), [[body.thread, `Run ${body.run}`, "board", []]]);
   const info = JSON.parse(readFileSync(runFile(dirs, body.run, "run.json"), "utf8"));
   assert.ok(Date.now() - Date.parse(info.started) < 60000);
-  assert.deepEqual({ ...info, started: null }, { run: body.run, track: "board", root: dirs.repo, thread: body.thread, started: null, tip: body.tip, checks: body.checks, landed: [] });
-});
-
-test("checks-set merges checks into the run's run.json and gives all six back, stack_reset among them; an unknown check, or a command that is not a string, is refused", (t) => {
-  const dirs = scratch(t, [], [], { checks: { fast: "make fast", stack_up: "make up", stack: "make stack" } });
-  const { run } = start(dirs);
-
-  const body = step(dirs, run, "checks-set", { checks: { seed: "make seed NAME=x", lint: "make lint", fast: "make quick", stack_reset: "make down" } });
-  const unknown = step(dirs, run, "checks-set", { checks: { stackup: "make up" } });
-  const odd = step(dirs, run, "checks-set", { checks: { seed: 3 } });
-
-  const checks = { fast: "make quick", stack_up: "make up", stack: "make stack", stack_reset: "make down", seed: "make seed NAME=x", lint: "make lint" };
-  assert.deepEqual(body.checks, checks);
-  assert.deepEqual(JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8")).checks, checks);
-  assert.deepEqual([unknown.ok, unknown.error], [false, "no check stackup; the checks are fast, stack_up, stack, stack_reset, seed, lint"]);
-  assert.deepEqual([odd.ok, odd.error], [false, "a check is a command, as a string: seed"]);
+  assert.deepEqual({ ...info, started: null }, { run: body.run, track: "board", root: dirs.repo, thread: body.thread, started: null, tip: body.tip, base: "main", how: body.how, landed: [] });
 });
 
 test("every step that runs records its step, op, key, stage, start and end in the run's timings.jsonl; a repeat answered from the record does not", (t) => {
@@ -2285,965 +2309,946 @@ test("every step that runs records its step, op, key, stage, start and end in th
   }
 });
 
-// ---- jobs -------------------------------------------------------------------------------
+// ---- the delivery folder ----------------------------------------------------------------
 
-test("job-start runs the command in a process group of its own, its output going to the job's log; job-wait answers done: false at maxSeconds while it runs, then the result once it ends, never its output, which the log holds", (t) => {
-  const dirs = scratch(t);
-  const { run, lane } = start(dirs);
-  // The job runs past its 2 s until the test lets it end, once the first wait
-  // has answered (or for 10 s more), so that wait answers while it runs.
-  const go = join(dirs.root, "go");
-
-  const started = step(dirs, run, "job-start", { name: "fast", key: "US-1", cmd: `echo "leader $$ group $(ps -o pgid= -p $$)"; sleep 2; [ -e "${go}" ] || sleep 10; echo done`, cwd: lane });
-  const begun = Date.now();
-  const waiting = step(dirs, run, "job-wait", { id: started.id, maxSeconds: 0.5 });
-  const waited = Date.now() - begun;
-  writeFileSync(go, "");
-  const ended = step(dirs, run, "job-wait", { id: started.id, maxSeconds: 30 });
-  const failing = step(dirs, run, "job-start", { name: "stack", key: "US-1", cmd: "echo the stack is down; exit 3", cwd: lane });
-  const failed = step(dirs, run, "job-wait", { id: failing.id, maxSeconds: 30 });
-
-  assert.deepEqual(pick(started), { ok: true, id: "US-1-fast-1", log: runFile(dirs, run, join("jobs", "US-1-fast-1.log")) });
-  assert.deepEqual(pick(waiting), { ok: true, id: "US-1-fast-1", done: false });
-  assert.ok(waited >= 500, `${waited} ms`);
-  assert.deepEqual(Object.keys(ended.result).sort(), ["code", "durationMs", "ended", "ok", "signal", "started", "timedOut"]);
-  assert.deepEqual([ended.done, ended.result.ok, ended.result.code, ended.result.signal, ended.result.timedOut, ended.tail], [true, true, 0, null, false, undefined]);
-  assert.ok(ended.result.durationMs >= 2000);
-  const [, leader, group] = readFileSync(started.log, "utf8").match(/^leader (\d+) group\s+(\d+)\ndone\n$/);
-  assert.equal(leader, group, "the command leads a group of its own");
-  assert.deepEqual([failed.done, failed.result.ok, failed.result.code, failed.tail], [true, false, 3, undefined]);
-  assert.equal(readFileSync(failing.log, "utf8"), "the stack is down\n");
-});
-
-test("job-start with waitSeconds waits for its job as job-wait does: done with the result for a job that ends within the wait, done false at the end of the wait for one that still runs", (t) => {
-  const dirs = scratch(t);
-  const { run, lane } = start(dirs);
-
-  const short = step(dirs, run, "job-start", { name: "fast", cmd: "echo quick; exit 3", cwd: lane, waitSeconds: 30 });
-  const begun = Date.now();
-  const long = step(dirs, run, "job-start", { name: "stack", cmd: "sleep 30", cwd: lane, waitSeconds: 0.5 });
-  const waited = Date.now() - begun;
-  const stopped = step(dirs, run, "job-kill", { id: long.id });
-
-  assert.deepEqual(Object.keys(short).sort(), ["done", "id", "log", "ok", "received", "result"]);
-  assert.deepEqual([short.id, short.done, short.result.ok, short.result.code, short.result.timedOut], ["fast-1", true, false, 3, false]);
-  assert.deepEqual(pick(long), { ok: true, id: "stack-1", log: runFile(dirs, run, join("jobs", "stack-1.log")), done: false });
-  assert.ok(waited >= 500 && waited < 10000, `${waited} ms`);
-  assert.equal(stopped.killed, true);
-});
-
-test("a job's command runs with OMNI_RUN set to its run, and OMNI_STORY to its story's key, unset for a job without one, so that a project's check can tell runs and stories apart", (t) => {
-  const dirs = scratch(t);
-  const { run, lane } = start(dirs);
-  // A story the courier's own shell names is not the job's.
-  const shell = { OMNI_STORY: "US-9", OMNI_RUN: "run-elsewhere" };
-
-  const keyed = step(dirs, run, "job-start", { name: "seed", key: "US-1", cmd: 'echo "story=$OMNI_STORY run=$OMNI_RUN"', cwd: lane }, shell);
-  const bare = step(dirs, run, "job-start", { name: "fast", cmd: 'echo "story=${OMNI_STORY-unset} run=$OMNI_RUN"', cwd: lane }, shell);
-
-  for (const { id } of [keyed, bare]) step(dirs, run, "job-wait", { id, maxSeconds: 30 });
-  assert.deepEqual([keyed, bare].map(({ log }) => readFileSync(log, "utf8")), [`story=US-1 run=${run}\n`, `story=unset run=${run}\n`]);
-});
-
-test("a job past its limit gets SIGTERM to its whole group, and its result says it timed out; its log ends naming the job, not its command", async (t) => {
-  const dirs = scratch(t);
-  const { run, lane } = start(dirs);
-  const pidFile = join(dirs.root, "child.pid");
-
-  const { id, log } = step(dirs, run, "job-start", { name: "stack", cmd: `sleep 30 & echo $! > ${pidFile}; wait`, cwd: lane, limitMinutes: 1 / 60 });
-  const body = step(dirs, run, "job-wait", { id, maxSeconds: 30 });
-
-  assert.deepEqual([body.done, body.result.ok, body.result.timedOut, body.result.signal], [true, false, true, "SIGTERM"]);
-  assert.ok(body.result.durationMs >= 1000 && body.result.durationMs < 8000, `${body.result.durationMs} ms`);
-  assert.ok(await eventually(() => gone(Number(readFileSync(pidFile, "utf8")))), "the command's own child was stopped with it");
-  const text = readFileSync(log, "utf8");
-  assert.ok(text.endsWith(`\nTimed out: the job ${id} ran past its limit of 1s and was stopped.\n`), text);
-  assert.doesNotMatch(text, /sleep 30/);
-});
-
-test("the SIGKILL stays armed after the group's leader exits: a member that ignores SIGTERM is killed when the grace is over", async (t) => {
-  const dirs = scratch(t);
-  const { run, lane } = start(dirs);
-  const pidFile = join(dirs.root, "stubborn.pid");
-  // The leader waits and dies of SIGTERM; its child ignores SIGTERM and keeps no hold on the log.
-  const cmd = `sh -c 'trap "" TERM; echo $$ > ${pidFile}; exec sleep 30' > /dev/null 2>&1 & wait`;
-
-  const { id } = step(dirs, run, "job-start", { name: "stack", cmd, cwd: lane, limitMinutes: 1 / 60 }, { OMNI_DELIVER_KILL_GRACE_MS: "1000" });
-  const body = step(dirs, run, "job-wait", { id, maxSeconds: 30 });
-
-  assert.deepEqual([body.done, body.result.timedOut], [true, true]);
-  assert.ok(body.result.durationMs >= 2000, `${body.result.durationMs} ms: the result waited for the SIGKILL`);
-  assert.ok(await eventually(() => gone(Number(readFileSync(pidFile, "utf8")))), "the member that ignored SIGTERM got SIGKILL");
-});
-
-test("a job's limit is rounded to whole milliseconds and kept to 2^31 - 1 ms; none, 0 or less, or not a number means 45 minutes", (t) => {
-  const dirs = scratch(t);
-  const { run, lane } = start(dirs);
-  const job = (limitMinutes, cmd = "true") => step(dirs, run, "job-start", { name: "check", cmd, cwd: lane, ...(limitMinutes === undefined ? {} : { limitMinutes }) }).id;
-
-  const huge = job(1e9, "sleep 1");
-  const fraction = job(0.02057, "sleep 5");
-  const odd = [undefined, 0, -5, "soon", null].map((m) => job(m));
-  const results = new Map([huge, fraction, ...odd].map((id) => [id, step(dirs, run, "job-wait", { id, maxSeconds: 30 }).result]));
-
-  assert.deepEqual([huge, fraction, ...odd].map((id) => jobOf(dirs, run, id).limitMs), [2 ** 31 - 1, 1234, ...odd.map(() => 45 * 60000)]);
-  assert.deepEqual([results.get(huge).ok, results.get(huge).timedOut], [true, false]);
-  assert.deepEqual([results.get(fraction).ok, results.get(fraction).timedOut], [false, true]);
-  assert.ok(results.get(fraction).durationMs >= 1234 && results.get(fraction).durationMs < 4000, `${results.get(fraction).durationMs} ms`);
-  for (const id of odd) assert.deepEqual([results.get(id).ok, results.get(id).timedOut], [true, false], id);
-});
-
-test("a job's output reaches its log byte for byte, so a character split across two writes survives; a finding that names a job that failed quotes the log's last 2 KB from its first whole character", (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const { run, lane } = start(dirs);
-  // é (C3 A9) split across two writes, then a thousand three-byte 日 (E6 97 A5).
-  const cmd = "printf '\\303'; sleep 0.3; printf '\\251 caf\\303\\251\\n'; i=0; while [ $i -lt 1000 ]; do printf '\\346\\227\\245'; i=$((i+1)); done; exit 1";
-
-  const { id, log } = step(dirs, run, "job-start", { name: "fast", cmd, cwd: lane });
-  const body = step(dirs, run, "job-wait", { id, maxSeconds: 30 });
-  step(dirs, run, "finding", { key: "US-1", stage: "testing", findings: [{ text: "The fast check failed.", files: [], job: id }] });
-
-  assert.equal(readFileSync(log, "utf8"), `é café\n${"日".repeat(1000)}`);
-  assert.equal(body.tail, undefined);
-  // 3009 bytes: the last 2048 begin inside a 日, whose two remaining bytes are dropped.
-  assert.equal(dirs.story("US-1").findings[0].text, `[attempt 1] The fast check failed.\n\nThe end of its output:\n\`\`\`\n${"日".repeat(682)}\n\`\`\``);
-});
-
-test("a finding or a thread that names a job of the run gets the end of the job's log after its text, which the helper reads, so that no courier carries the output; one that names no job of the run is refused and writes nothing", (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const { run, lane } = start(dirs);
-  const { id } = step(dirs, run, "job-start", { name: "stack", cmd: "echo booting; echo FAILED: db is down; exit 1", cwd: lane });
-  step(dirs, run, "job-wait", { id, maxSeconds: 30 });
-  const block = "The end of its output:\n```\nbooting\nFAILED: db is down\n```";
-
-  const finding = step(dirs, run, "finding", { key: "US-1", stage: "testing", findings: [{ text: "The stack check failed.", files: [], job: id }, { text: "Another", files: [] }] });
-  const opened = step(dirs, run, "thread-open", { title: "Run: the lane stopped", body: "The lane stopped.\n", job: id });
-  const unknown = [
-    step(dirs, run, "finding", { key: "US-1", stage: "testing", findings: [{ text: "x", files: [], job: "US-1-nope-1" }] }),
-    step(dirs, run, "thread-open", { title: "Run: x", body: "x\n", job: "../escape" }),
-  ];
-
-  assert.equal(finding.ok, true);
-  assert.deepEqual(dirs.story("US-1").findings.map((f) => f.text), [`[attempt 1] The stack check failed.\n\n${block}`, "[attempt 1] Another"]);
-  assert.equal(opened.ok, true);
-  assert.deepEqual(questions(dirs).find((th) => th.id === opened.thread).posts.map((p) => p.body), [`The lane stopped.\n\n${block}\n`]);
-  assert.deepEqual(unknown.map((b) => [b.ok, b.retry, b.error]), [[false, false, `no job US-1-nope-1 in run ${run}`], [false, false, `no job ../escape in run ${run}`]]);
-  assert.equal(dirs.story("US-1").findings.length, 2);
-  assert.equal(questions(dirs).length, 1);
-});
-
-test("job-kill stops a running job's group, and gives its result, its log saying so; a second kill finds it ended", async (t) => {
-  const dirs = scratch(t);
-  const { run, lane } = start(dirs);
-  const { id, log } = step(dirs, run, "job-start", { name: "stack", cmd: "sleep 30", cwd: lane });
-  const { pgid } = jobOf(dirs, run, id);
-
-  const body = step(dirs, run, "job-kill", { id });
-  const again = step(dirs, run, "job-kill", { id });
-
-  assert.deepEqual([body.killed, body.done, body.result.ok, body.result.timedOut, body.result.signal], [true, true, false, false, "SIGTERM"]);
-  assert.equal(body.tail, undefined);
-  assert.ok(readFileSync(log, "utf8").endsWith(`\nStopped: the job ${id} was stopped before it ended.\n`));
-  assert.ok(await eventually(() => gone(-pgid)));
-  assert.deepEqual([again.killed, again.done, again.result], [false, true, body.result]);
-});
-
-test("start stops the jobs of earlier runs that still run, found by the pids in their job files, and logs each", async (t) => {
-  const dirs = scratch(t);
-  const first = start(dirs);
-  const { id } = step(dirs, first.run, "job-start", { name: "stack", cmd: "sleep 30", cwd: first.lane });
-  const { pgid } = jobOf(dirs, first.run, id);
-  // The first run's session ended without a finish.
-  writeLock(dirs, { ...readLock(dirs), pid: deadPid() });
-
-  const next = start(dirs, { op: "start-2" });
-
-  assert.equal(next.ok, true);
-  assert.ok(next.log.includes(`Stopped the job ${id} of run ${first.run}, which had ended`), next.log.join("\n"));
-  assert.ok(await eventually(() => gone(-pgid)));
-  const result = JSON.parse(readFileSync(runFile(dirs, first.run, join("jobs", `${id}.json`)), "utf8"));
-  assert.deepEqual([result.ok, result.signal], [false, "SIGTERM"]);
-});
-
-test("job-wait answers a job whose supervisor is gone without its result as lost, and stops its command, which the group's leader still runs", async (t) => {
-  const dirs = scratch(t);
-  const { run, lane } = start(dirs);
-  const { id } = step(dirs, run, "job-start", { name: "stack", cmd: "sleep 30", cwd: lane });
-  const job = jobOf(dirs, run, id);
-  process.kill(job.supervisor, "SIGKILL");
-  await eventually(() => gone(job.supervisor));
-
-  const body = step(dirs, run, "job-wait", { id, maxSeconds: 5 });
-
-  assert.deepEqual([body.done, body.result.ok, body.result.error], [true, false, `the supervisor of the job ${id} ended without its result`]);
-  assert.ok(await eventually(() => gone(-job.pgid)), "its command was stopped");
-});
-
-// A job whose supervisor was killed, its command still running.
-async function orphan(dirs, run, cwd, cmd = "sleep 30") {
-  const { id } = step(dirs, run, "job-start", { name: "stack", cmd, cwd });
-  const job = jobOf(dirs, run, id);
-  process.kill(job.supervisor, "SIGKILL");
-  await eventually(() => gone(job.supervisor));
-  return { id, job };
+// A task open in the delivery folder with one commit, as its implementer left it.
+function taskWork(dirs, run, key, file = "badge.rs", fields = {}) {
+  const opened = step(dirs, run, "task-open", { key, ...fields });
+  assert.equal(opened.ok, true, opened.error);
+  return { dir: opened.dir, base: opened.base, head: commit(opened.dir, file) };
 }
 
-test("job-kill stops a job whose supervisor died: its group, whose leader still runs the job's command, gets SIGTERM, and the job is lost", async (t) => {
-  const dirs = scratch(t);
-  const { run, lane } = start(dirs);
-  const { id, job } = await orphan(dirs, run, lane);
+// The task changed README, and so did a branch `other` cut before it: a rebase
+// onto other, or a cherry-pick of it, stops on that conflict.
+function conflicting(dir) {
+  writeFileSync(join(dir, "README"), "the task's README\n");
+  git(dir, "commit", "-q", "-am", "feat: README");
+  const head = git(dir, "rev-parse", "HEAD").trim();
+  git(dir, "checkout", "-q", "-b", "other", "HEAD~1");
+  writeFileSync(join(dir, "README"), "other\n");
+  git(dir, "commit", "-q", "-am", "other README");
+  git(dir, "checkout", "-q", "deliver/board");
+  return head;
+}
 
-  const body = step(dirs, run, "job-kill", { id });
-
-  assert.deepEqual([body.killed, body.done, body.result.ok, body.result.error], [true, true, false, `the supervisor of the job ${id} ended without its result`]);
-  assert.ok(await eventually(() => gone(-job.pgid)), "its command was stopped");
-});
-
-test("start stops the job of an ended run whose supervisor died, and records it lost", async (t) => {
-  const dirs = scratch(t);
-  const first = start(dirs);
-  // A command a shell runs with exec leads the group itself: the leader is sleep, not sh.
-  const { id, job } = await orphan(dirs, first.run, first.lane, "exec sleep 30");
-  writeLock(dirs, { ...readLock(dirs), pid: deadPid() });
-
-  const next = start(dirs, { op: "start-2" });
-
-  assert.ok(next.log.includes(`Stopped the job ${id} of run ${first.run}, which had ended`), next.log.join("\n"));
-  assert.ok(await eventually(() => gone(-job.pgid)), "its command was stopped");
-  assert.equal(JSON.parse(readFileSync(runFile(dirs, first.run, join("jobs", `${id}.json`)), "utf8")).error, `the supervisor of the job ${id} ended without its result`);
-});
-
-test("pids of a job that other processes took are never signalled: a supervisor's pid that runs something else, and a group whose leader runs another command; the job is lost all the same", async (t) => {
-  const dirs = scratch(t);
-  const { run, lane } = start(dirs);
-  const { id, job } = await orphan(dirs, run, lane);
-  process.kill(-job.pgid, "SIGKILL");
-  await eventually(() => gone(-job.pgid));
-  // The job started a minute ago, and processes started since have its pids:
-  // one of them leads a group of its own.
-  const other = spawn("sleep", ["61"], { stdio: "ignore" });
-  const leader = spawn("sleep", ["62"], { stdio: "ignore", detached: true });
-  t.after(() => { other.kill("SIGKILL"); try { process.kill(-leader.pid, "SIGKILL"); } catch {} });
-  writeFileSync(runFile(dirs, run, join("jobs", `${id}.job.json`)), JSON.stringify({ ...job, started: ago(60000), supervisor: other.pid, pgid: leader.pid }));
-
-  const body = step(dirs, run, "job-kill", { id }, { OMNI_DELIVER_KILL_GRACE_MS: "500" });
-  await pause(500);
-
-  assert.deepEqual([body.killed, body.done, body.result.error], [false, true, `the supervisor of the job ${id} ended without its result`]);
-  assert.deepEqual([other.signalCode, other.exitCode, leader.signalCode, leader.exitCode], [null, null, null, null]);
-});
-
-test("a wait is kept to 0 to 480 seconds, so that it fits a courier's Bash call, and is 480 when the payload gives no number", () => {
-  assert.deepEqual([-5, 0.5, 480, 1e9, undefined, "20"].map(waitSeconds), [0, 0.5, 480, 480, 480, 480]);
-});
-
-test("a job-start cut off after it made the job is carried on by its repeat: the same job, run once", async (t) => {
-  const dirs = scratch(t);
-  const { run, lane } = start(dirs);
-  // The job's supervisor waits for the job file's lock, which holds the step until it is cut off.
-  const dir = runFile(dirs, run, "jobs");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "US-1-fast-1.job.json.lock"), `${liveProcess(t)} 1`);
-  const obj = { opId: "job-cut", name: "fast", key: "US-1", cmd: "echo ran", cwd: lane };
-
-  await cutOff(t, dirs, run, "job-start", obj, () => existsSync(join(dir, "US-1-fast-1.job.json")));
-  rmSync(join(dir, "US-1-fast-1.job.json.lock"));
-  const again = step(dirs, run, "job-start", obj);
-  const waited = step(dirs, run, "job-wait", { id: again.id, maxSeconds: 30 });
-
-  assert.deepEqual([again.ok, again.id], [true, "US-1-fast-1"]);
-  assert.deepEqual(readdirSync(dir).filter((n) => n.endsWith(".job.json")), ["US-1-fast-1.job.json"]);
-  assert.deepEqual([waited.done, waited.result.ok, readFileSync(again.log, "utf8")], [true, true, "ran\n"]);
-});
-
-// Loaded into a step with --import, it makes the file TRIED when the step
-// tries to create the lock file TRY_LOCK, as withLock does to take a lock.
-const TRY_HOOK = `import fs from "node:fs";
-const write = fs.writeFileSync;
-fs.writeFileSync = (file, ...rest) => {
-  if (String(file) === process.env.TRY_LOCK) write(process.env.TRIED, "");
-  return write(file, ...rest);
+// Loaded into a step with --import, it holds the step right after it renamed
+// a file to HOLD_AFTER, as writeJson does, or right before it removes the file
+// HOLD_BEFORE, and makes the file HELD: the step is there to be cut off.
+const HOLD_HOOK = `import fs from "node:fs";
+const hold = () => {
+  fs.writeFileSync(process.env.HELD, "");
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000);
+};
+const rename = fs.renameSync;
+fs.renameSync = (from, to) => {
+  rename(from, to);
+  if (String(to) === process.env.HOLD_AFTER) hold();
+};
+const rm = fs.rmSync;
+fs.rmSync = (file, ...rest) => {
+  if (String(file) === process.env.HOLD_BEFORE) hold();
+  return rm(file, ...rest);
 };
 `;
-
-test("a job-start records its job's id before it writes the job file: cut off between the two, it leaves no job file, and its repeat makes the job once", async (t) => {
-  const dirs = scratch(t);
-  const { run, lane } = start(dirs);
-  const obj = { opId: "job-cut", name: "fast", key: "US-1", cmd: "echo ran", cwd: lane };
-  // An earlier try left its pending marker, and the record's lock, held by a
-  // live process, holds this try where it records the job's id.
-  const applied = runFile(dirs, run, "applied.json");
-  writeFileSync(applied, JSON.stringify({ ...appliedOf(dirs, run), "job-start": { "job-cut": { pending: true, received: fnv1a(JSON.stringify(obj)) } } }));
-  writeFileSync(`${applied}.lock`, `${liveProcess(t)} 1`);
-  const dir = runFile(dirs, run, "jobs");
-  const tryHook = join(dirs.root, "try.mjs");
-  writeFileSync(tryHook, TRY_HOOK);
-  const tried = join(dirs.root, "tried");
-
-  // Cut off once it tries to take the record's lock, to record the id: with
-  // the marker there, that is its first try at that lock.
-  await cutOff(t, dirs, run, "job-start", obj, () => existsSync(tried), { NODE_OPTIONS: `--import=${pathToFileURL(tryHook).href}`, TRY_LOCK: `${applied}.lock`, TRIED: tried });
-  const cut = readdirSync(dir).filter((n) => n.endsWith(".job.json"));
-  rmSync(`${applied}.lock`);
-  const again = step(dirs, run, "job-start", obj);
-  const waited = step(dirs, run, "job-wait", { id: again.id, maxSeconds: 30 });
-
-  assert.deepEqual(cut, []);
-  assert.deepEqual(readdirSync(dir).filter((n) => n.endsWith(".job.json")), [`${again.id}.job.json`]);
-  assert.deepEqual([waited.done, waited.result.ok, readFileSync(again.log, "utf8")], [true, true, "ran\n"]);
-});
-
-test("job-kill finds the job of a job-start whose answer never came back by that start's opId: a job its supervisor has not started yet is lost, and the supervisor never starts it; a start that made no job has nothing to stop", async (t) => {
-  const dirs = scratch(t);
-  const { run, lane } = start(dirs);
-  // The job's supervisor waits for the job file's lock, which holds the step until it is cut off.
-  const dir = runFile(dirs, run, "jobs");
-  mkdirSync(dir, { recursive: true });
-  const lock = join(dir, "US-1-fast-1.job.json.lock");
-  writeFileSync(lock, `${liveProcess(t)} 1`);
-  const ran = join(dirs.root, "ran");
-  const obj = { opId: "job-cut", name: "fast", key: "US-1", cmd: `touch ${ran}`, cwd: lane };
-
-  // Cut off once the supervisor it spawned runs, as ps shows it.
-  await cutOff(t, dirs, run, "job-start", obj, () => supervisorOf(join(dir, "US-1-fast-1.job.json")));
-  // job-kill takes that lock too: the supervisor, stopped where it waits, takes it only after job-kill.
-  const supervisor = supervisorOf(join(dir, "US-1-fast-1.job.json"));
-  process.kill(supervisor, "SIGSTOP");
-  t.after(() => { try { process.kill(supervisor, "SIGKILL"); } catch {} });
-  rmSync(lock);
-  const body = step(dirs, run, "job-kill", { start: "job-cut" });
-  process.kill(supervisor, "SIGCONT");
-  assert.ok(await eventually(() => gone(supervisor)), "the supervisor left");
-  const none = step(dirs, run, "job-kill", { start: "job-never" });
-
-  assert.deepEqual([body.ok, body.id, body.killed, body.done, body.result?.ok, body.result?.error], [true, "US-1-fast-1", false, true, false, "the supervisor of the job US-1-fast-1 ended without its result"]);
-  assert.equal(existsSync(ran), false, "the job never started");
-  assert.deepEqual(pick(none), { ok: true, id: null, killed: false, done: false });
-});
-
-// Loaded into a supervisor with --import, it holds the supervisor inside the
-// job file's lock, past its look for a result, where it opens the job's log,
-// while a job-kill it starts there runs: until that job-kill has answered, or
-// has tried to take the lock, which this file, loaded into it too, marks.
-const RACE_HOOK = `import fs from "node:fs";
-import { spawn } from "node:child_process";
-const race = JSON.parse(process.env.RACE);
-const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-if (process.argv.includes("__supervise")) {
-  const open = fs.openSync;
-  fs.openSync = (...a) => {
-    if (a[0] === race.log && a[1] === "a" && !fs.existsSync(race.out)) {
-      const out = open(race.out, "w");
-      spawn(process.execPath, ["--import", race.hook, ...race.kill], { cwd: race.cwd, stdio: ["ignore", out, "ignore"] });
-      for (const until = Date.now() + 20000; Date.now() < until && !fs.existsSync(race.tried) && !fs.readFileSync(race.out, "utf8").endsWith("\\n"); ) nap(20);
-    }
-    return open(...a);
-  };
-} else {
-  const write = fs.writeFileSync;
-  fs.writeFileSync = (file, ...rest) => {
-    if (String(file).endsWith(".job.json.lock")) write(race.tried, "");
-    return write(file, ...rest);
-  };
-}
-`;
-
-test("job-kill never loses a job its supervisor is starting: the supervisor looked for a result under the job file's lock, and job-kill, which waits for that lock, finds the job started and stops it, and the result it gives stays", async (t) => {
-  const dirs = scratch(t);
-  const { run, lane } = start(dirs);
-  const dir = runFile(dirs, run, "jobs");
-  mkdirSync(dir, { recursive: true });
-  // A job-start whose answer never came back made the job, and spawned its supervisor.
-  const jobFile = join(dir, "US-1-fast-1.job.json");
-  writeFileSync(jobFile, JSON.stringify({ id: "US-1-fast-1", run, name: "fast", key: "US-1", cmd: "sleep 5", cwd: lane, limitMs: 60000 }));
-  writeFileSync(join(dir, "US-1-fast-1.log"), "");
-  writeFileSync(runFile(dirs, run, "applied.json"), JSON.stringify({ ...appliedOf(dirs, run), "job-start": { "js-1": { pending: true, received: "x", id: "US-1-fast-1" } } }));
-  const hook = join(dirs.root, "race.mjs");
-  writeFileSync(hook, RACE_HOOK);
-  const race = { log: join(dir, "US-1-fast-1.log"), out: join(dirs.root, "kill.out"), tried: join(dirs.root, "kill.tried"), hook: pathToFileURL(hook).href, kill: [helper, ...stepArgv(dirs, run, "job-kill", { opId: "kill-1", start: "js-1" })], cwd: dirs.repo };
-  const supervisor = spawn(process.execPath, ["--import", race.hook, helper, "__supervise", jobFile], { cwd: dirs.repo, env: { ...dirs.env, RACE: JSON.stringify(race) }, detached: true, stdio: "ignore" });
-  let exited = false;
-  supervisor.on("exit", () => { exited = true; });
-  t.after(() => { try { process.kill(supervisor.pid, "SIGKILL"); } catch {} });
-
-  assert.ok(await eventually(() => existsSync(race.out) && readFileSync(race.out, "utf8").endsWith("\n"), 30000), "job-kill answered");
-  assert.ok(await eventually(() => exited, 15000), "the supervisor ended");
-  const { body } = JSON.parse(readFileSync(race.out, "utf8"));
-  const result = JSON.parse(readFileSync(join(dir, "US-1-fast-1.json"), "utf8"));
-
-  assert.deepEqual([body.ok, body.id, body.killed, body.done, body.result.ok, body.result.signal], [true, "US-1-fast-1", true, true, false, "SIGTERM"]);
-  assert.ok(readFileSync(race.log, "utf8").endsWith("\nStopped: the job US-1-fast-1 was stopped before it ended.\n"));
-  assert.deepEqual(result, body.result);
-});
-
-// ---- the lane ---------------------------------------------------------------------------
-
-// A story whose worktree has one commit.
-function storyWork(dirs, run, key, file = "badge.rs") {
-  const wt = step(dirs, run, "worktree", { key }).path;
-  commit(wt, file);
-  return wt;
+// The environment that holds a step at the task's record: after it wrote it, or before it removes it.
+function holdAt(dirs, when) {
+  const file = join(dirs.root, "hold.mjs");
+  writeFileSync(file, HOLD_HOOK);
+  const held = join(dirs.root, "held");
+  return { held, env: { NODE_OPTIONS: `--import=${pathToFileURL(file).href}`, [when]: taskFile(dirs), HELD: held } };
 }
 
-test("lane-prepare rebases story/<key> onto the tip of deliver/<slug> in its worktree, and checks the candidate out, detached, in a cleaned lane worktree; the checkout is untouched", (t) => {
-  const dirs = scratch(t, [story("US-1"), story("US-2")]);
-  const { run, lane } = start(dirs);
-  const wt = storyWork(dirs, run, "US-1");
+test("task-open makes the delivery worktree <stories dir>/_deliver when it is missing, with deliver/<slug> checked out, puts refs/omni/landed/<slug> at the branch's tip and records the task with that commit as its base; the checkout is untouched", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
   const tip = landOn(dirs, "deliver/board", "landed.rs");
-  writeFileSync(join(lane, "README"), "edited in the lane\n");
-  writeFileSync(join(lane, "stray.txt"), "untracked\n");
+  const { run } = start(dirs);
+  // As in a repository whose stories folder was cleared since the start.
+  git(dirs.repo, "worktree", "remove", work(dirs));
+  git(dirs.repo, "update-ref", "-d", landedRef);
   const head = sha(dirs, "HEAD");
 
-  const body = step(dirs, run, "lane-prepare", { key: "US-1" });
-  const missingOne = step(dirs, run, "lane-prepare", { key: "US-2" });
+  const body = step(dirs, run, "task-open", { key: "US-1" });
 
-  const candidate = git(wt, "rev-parse", "HEAD").trim();
-  assert.deepEqual(pick(body), { ok: true, key: "US-1", outcome: "ready", base: tip, candidate });
-  assert.deepEqual([sha(dirs, "refs/heads/story/US-1"), git(wt, "rev-parse", "HEAD^").trim()], [candidate, tip]);
-  assert.deepEqual([git(lane, "rev-parse", "HEAD").trim(), git(lane, "rev-parse", "--abbrev-ref", "HEAD").trim(), git(lane, "status", "--porcelain")], [candidate, "HEAD", ""]);
-  assert.deepEqual([sha(dirs, "HEAD"), git(dirs.repo, "rev-parse", "--abbrev-ref", "HEAD").trim()], [head, "main"]);
-  assert.deepEqual(pick(missingOne), { ok: true, key: "US-2", outcome: "missing", reason: `no worktree ${join(dirs.root, "app-stories", "US-2")}` });
+  assert.deepEqual(pick(body), { ok: true, dir: work(dirs), base: tip, restored: false });
+  assert.deepEqual(where(work(dirs)), [tip, "deliver/board", ""]);
+  assert.deepEqual([sha(dirs, landedRef), taskOf(dirs)], [tip, { key: "US-1", base: tip }]);
+  assert.deepEqual([sha(dirs, "HEAD"), git(dirs.repo, "rev-parse", "--abbrev-ref", "HEAD").trim(), git(dirs.repo, "status", "--porcelain")], [head, "main", ""]);
 });
 
-test("a rebase conflict is an outcome: lane-prepare undoes the rebase and gives the conflicting files, and the story's branch and the lane stay as they were", (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const { run, lane } = start(dirs);
-  const wt = step(dirs, run, "worktree", { key: "US-1" }).path;
-  writeFileSync(join(wt, "README"), "the story's README\n");
-  git(wt, "commit", "-q", "-am", "feat: README");
-  const before = git(wt, "rev-parse", "HEAD").trim();
-  landOn(dirs, "deliver/board", "README");
-  const laneHead = git(lane, "rev-parse", "HEAD").trim();
-
-  const body = step(dirs, run, "lane-prepare", { key: "US-1" });
-
-  assert.deepEqual(pick(body), { ok: true, key: "US-1", outcome: "conflict", files: ["README"], count: 1 });
-  assert.deepEqual([git(wt, "rev-parse", "HEAD").trim(), git(wt, "rev-parse", "--abbrev-ref", "HEAD").trim(), git(wt, "status", "--porcelain")], [before, "story/US-1", ""]);
-  assert.equal(git(lane, "rev-parse", "HEAD").trim(), laneHead);
-});
-
-test("lane-prepare gives a conflict in more than 20 files as the first 20 and the count of them all, since outputs stay small", (t) => {
+test("task-open of the task the record names resumes it where it stood: nothing is touched, its commits, what it left uncommitted and what it has checked out stay, and its recorded base comes back", (t) => {
   const dirs = scratch(t, [story("US-1")]);
   const { run } = start(dirs);
-  const names = Array.from({ length: 25 }, (_, i) => `f${String(i).padStart(2, "0")}.rs`);
-  const both = (cwd, text) => {
-    for (const name of names) writeFileSync(join(cwd, name), text);
-    git(cwd, "add", ...names);
-    git(cwd, "commit", "-q", "-m", `feat: ${text.trim()}`);
-  };
-  both(step(dirs, run, "worktree", { key: "US-1" }).path, "the story's\n");
-  const other = join(dirs.root, "other");
-  git(dirs.repo, "worktree", "add", "-q", other, "deliver/board");
-  both(other, "deliver's\n");
-  git(dirs.repo, "worktree", "remove", other);
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  writeFileSync(join(dir, "wip.rs"), "wip\n");
+  git(dir, "checkout", "-q", "--detach");
 
-  const body = step(dirs, run, "lane-prepare", { key: "US-1" });
+  const body = step(dirs, run, "task-open", { key: "US-1" });
 
-  assert.deepEqual([body.outcome, body.files, body.count], ["conflict", names.slice(0, 20), 25]);
+  assert.deepEqual(pick(body), { ok: true, dir, base, restored: false, resumed: true });
+  assert.deepEqual(where(dir), [head, "HEAD", "?? wip.rs\n"]);
 });
 
-test("a rebase past its limit is infra, not a conflict: lane-prepare stops it, undoes it, and says so", (t) => {
+test("task-open refuses, for good, a delivery folder with another branch or a detached HEAD checked out, and leaves it as it is", (t) => {
   const dirs = scratch(t, [story("US-1")]);
-  const { run } = start(dirs);
-  const wt = storyWork(dirs, run, "US-1");
-  landOn(dirs, "deliver/board", "landed.rs");
-  const before = git(wt, "rev-parse", "HEAD").trim();
-  // The hook holds the rebase for as long as the test's folders are there, 30 s
-  // at most, and says so only when it ends at those 30 s: git leaves it
-  // running, and it writes nothing that the test's cleanup could race.
-  const hookEnded = join(dirs.root, "hook-ended");
-  hook(dirs, "pre-rebase", `i=0; while [ -d "${dirs.root}" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done; [ $i -lt 300 ] || touch "${hookEnded}"`);
+  const { run, tip } = start(dirs);
+  const dir = work(dirs);
+  git(dir, "checkout", "-q", "-b", "side");
 
-  const body = step(dirs, run, "lane-prepare", { key: "US-1" }, { OMNI_DELIVER_REBASE_MS: "1000" });
+  const named = step(dirs, run, "task-open", { key: "US-1" });
+  git(dir, "checkout", "-q", "--detach");
+  const detached = step(dirs, run, "task-open", { key: "US-1" });
 
-  assert.deepEqual(pick(body), { ok: true, key: "US-1", outcome: "infra", reason: "the rebase of story/US-1 onto deliver/board ran past its limit of 1s" });
-  assert.equal(existsSync(hookEnded), false, "stopped at its limit, not at the hook's end");
-  assert.deepEqual([git(wt, "rev-parse", "HEAD").trim(), git(wt, "rev-parse", "--abbrev-ref", "HEAD").trim()], [before, "story/US-1"]);
+  assert.deepEqual([named.ok, named.retry, named.error], [false, false, `${dir} has the branch side checked out, not deliver/board, so US-1 cannot start in it`]);
+  assert.deepEqual([detached.ok, detached.retry, detached.error], [false, false, `${dir} has a detached HEAD at ${tip.slice(0, 7)} checked out, not deliver/board, so US-1 cannot start in it`]);
+  assert.deepEqual([where(dir), existsSync(taskFile(dirs))], [[tip, "HEAD", ""], false]);
 });
 
-test("lane-prepare refuses a story worktree on another branch or on a detached HEAD as wrong_branch, naming what is checked out and the commits that are not on story/<key>, which would not land; nothing is rebased, and the lane stays", (t) => {
+test("task-open refuses a delivery folder with uncommitted changes, naming the files, which stay", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run, tip } = start(dirs);
+  const dir = work(dirs);
+  writeFileSync(join(dir, "README"), "edited\n");
+  writeFileSync(join(dir, "stray.txt"), "untracked\n");
+
+  const body = step(dirs, run, "task-open", { key: "US-1" });
+
+  assert.deepEqual([body.ok, body.retry, body.error], [false, false, `${dir} has uncommitted changes in 2 files (README, stray.txt), so US-1 cannot start in it`]);
+  assert.deepEqual([where(dir), existsSync(taskFile(dirs))], [[tip, "deliver/board", " M README\n?? stray.txt\n"], false]);
+});
+
+test("task-open refuses a delivery folder that is not at the landed commit, naming the task that is open in it, whose commits and record stay", (t) => {
   const dirs = scratch(t, [story("US-1"), story("US-2")]);
-  const { run, lane } = start(dirs);
-  const own = step(dirs, run, "worktree", { key: "US-1" }).path;
-  git(own, "checkout", "-q", "-b", "fix-badge");
-  const onBranch = commit(own, "badge.rs");
-  const detached = storyWork(dirs, run, "US-2");
-  const story2 = sha(dirs, "refs/heads/story/US-2");
-  git(detached, "checkout", "-q", "--detach");
-  const loose = commit(detached, "fix.rs");
-  landOn(dirs, "deliver/board", "landed.rs");
-  const laneHead = git(lane, "rev-parse", "HEAD").trim();
+  const { run } = start(dirs);
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
 
-  const named = step(dirs, run, "lane-prepare", { key: "US-1" });
-  const headless = step(dirs, run, "lane-prepare", { key: "US-2" });
+  const body = step(dirs, run, "task-open", { key: "US-2" });
 
-  const one = (rev, file) => `${rev.slice(0, 7)} feat: ${file}`;
-  assert.deepEqual(pick(named), { ok: true, key: "US-1", outcome: "wrong_branch", head: "fix-badge", commits: [one(onBranch, "badge.rs")], reason: `${own} has the branch fix-badge checked out, not story/US-1: only story/US-1 lands, so its 1 commit not on story/US-1 would be lost (${one(onBranch, "badge.rs")}). Commit on story/US-1` });
-  assert.deepEqual(pick(headless), { ok: true, key: "US-2", outcome: "wrong_branch", head: null, commits: [one(loose, "fix.rs")], reason: `${detached} has a detached HEAD at ${loose.slice(0, 7)}, not story/US-2: only story/US-2 lands, so its 1 commit not on story/US-2 would be lost (${one(loose, "fix.rs")}). Commit on story/US-2` });
-  assert.deepEqual([git(own, "rev-parse", "HEAD").trim(), sha(dirs, "refs/heads/story/US-2"), git(lane, "rev-parse", "HEAD").trim()], [onBranch, story2, laneHead]);
+  assert.deepEqual([body.ok, body.retry, body.error], [false, false, `${dir} is at ${head.slice(0, 7)}, not at ${base.slice(0, 7)}, the landed commit of deliver/board, so US-2 cannot start in it: the task US-1 is open there, and ends with task-land or task-shelve`]);
+  assert.deepEqual([where(dir), taskOf(dirs)], [[head, "deliver/board", ""], { key: "US-1", base }]);
 });
 
-test("lane-prepare gives dirty, with the files, for what the implementer left half done in the story's own worktree, which would not land, on whatever branch: uncommitted changes, a rebase in progress that is not its own, which stays, and an index.lock; a rebase that fails on anything but unmerged paths is infra, with git's message", (t) => {
-  const dirs = scratch(t, ["US-1", "US-2", "US-3", "US-4", "US-5"].map((key) => story(key)));
+test("a folder in the delivery worktree's place that is not a worktree of the checkout stops task-open, and is left as it is", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
   const { run } = start(dirs);
-  const dirty = storyWork(dirs, run, "US-1");
-  writeFileSync(join(dirty, "README"), "left uncommitted\n");
-  writeFileSync(join(dirty, "notes.txt"), "untracked\n");
-  // US-2's implementer left a rebase of its own stopped on a conflict.
-  const stuck = storyWork(dirs, run, "US-2", "README");
-  git(stuck, "checkout", "-q", "-b", "other", "HEAD~1");
-  writeFileSync(join(stuck, "README"), "other\n");
-  git(stuck, "commit", "-q", "-am", "other README");
-  git(stuck, "checkout", "-q", "story/US-2");
-  assert.throws(() => git(stuck, "rebase", "other"));
-  // US-4's implementer was stopped in the middle of a git command.
-  const locked = storyWork(dirs, run, "US-4");
-  const lock = join(dirs.repo, ".git", "worktrees", "US-4", "index.lock");
+  git(dirs.repo, "worktree", "remove", work(dirs));
+  mkdirSync(work(dirs));
+  writeFileSync(join(work(dirs), "notes"), "mine\n");
+
+  const body = step(dirs, run, "task-open", { key: "US-1" });
+
+  assert.deepEqual([body.ok, body.retry, body.error], [false, false, `${work(dirs)} is not a worktree of ${dirs.repo}, so it cannot be the delivery worktree; move it away`]);
+  assert.deepEqual([readFileSync(join(work(dirs), "notes"), "utf8"), existsSync(taskFile(dirs))], ["mine\n", false]);
+});
+
+test("task-open brings the commits a shelved task kept on story/<key> back by a fast-forward when nothing landed since, and answers restored true", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  step(dirs, run, "task-shelve", { key: "US-1" });
+
+  const body = step(dirs, run, "task-open", { key: "US-1" });
+
+  assert.deepEqual(pick(body), { ok: true, dir, base, restored: true });
+  assert.deepEqual([where(dir), taskOf(dirs)], [[head, "deliver/board", ""], { key: "US-1", base }]);
+});
+
+test("task-open brings a shelved task's commits back by a cherry-pick onto what landed since, oldest first, and the task's base is that landed commit", (t) => {
+  const dirs = scratch(t, [story("US-1"), story("US-2")]);
+  const { run } = start(dirs);
+  const { dir } = taskWork(dirs, run, "US-1", "badge.rs");
+  commit(dir, "label.rs");
+  step(dirs, run, "task-shelve", { key: "US-1" });
+  const other = taskWork(dirs, run, "US-2", "other.rs");
+  step(dirs, run, "task-land", { key: "US-2", head: other.head });
+
+  const body = step(dirs, run, "task-open", { key: "US-1" });
+
+  assert.deepEqual(pick(body), { ok: true, dir, base: other.head, restored: true });
+  assert.deepEqual(subjects(dir, `${other.head}..HEAD`), ["feat: label.rs", "feat: badge.rs"]);
+  assert.deepEqual([git(dir, "rev-parse", "HEAD~2").trim(), ...where(dir).slice(1)], [other.head, "deliver/board", ""]);
+  assert.deepEqual(taskOf(dirs), { key: "US-1", base: other.head });
+});
+
+test("a shelved task whose commits conflict with what landed since is opened all the same, with conflict true and the files: task-open undoes the cherry-pick, the folder is clean at the landed commit, and the commits stay on story/<key>", (t) => {
+  const dirs = scratch(t, [story("US-1"), story("US-2")]);
+  const { run } = start(dirs);
+  const { dir } = step(dirs, run, "task-open", { key: "US-1" });
+  // The first of the task's two commits is the one that conflicts: the cherry-pick stops with a commit left to pick.
+  writeFileSync(join(dir, "README"), "the task's README\n");
+  git(dir, "commit", "-q", "-am", "feat: README");
+  const kept = commit(dir, "badge.rs");
+  step(dirs, run, "task-shelve", { key: "US-1" });
+  step(dirs, run, "task-open", { key: "US-2" });
+  writeFileSync(join(dir, "README"), "what landed\n");
+  git(dir, "commit", "-q", "-am", "feat: landed README");
+  const landed = git(dir, "rev-parse", "HEAD").trim();
+  step(dirs, run, "task-land", { key: "US-2", head: landed });
+
+  const body = step(dirs, run, "task-open", { key: "US-1" });
+
+  assert.deepEqual(pick(body), { ok: true, dir, base: landed, restored: false, conflict: true, files: ["README"], count: 1 });
+  assert.deepEqual(where(dir), [landed, "deliver/board", ""]);
+  assert.doesNotMatch(git(dir, "status"), /cherry-pick/i);
+  assert.deepEqual([sha(dirs, "refs/heads/story/US-1"), taskOf(dirs)], [kept, { key: "US-1", base: landed }]);
+});
+
+test("a shelved commit that what landed since made empty is kept as an empty commit when task-open brings the task back, so that its history stays whole and the pick goes on to the commits after it", (t) => {
+  const dirs = scratch(t, [story("US-1"), story("US-2")]);
+  const { run } = start(dirs);
+  const { dir } = taskWork(dirs, run, "US-1", "badge.rs");
+  commit(dir, "label.rs");
+  step(dirs, run, "task-shelve", { key: "US-1" });
+  // US-2 lands the very change of US-1's first commit.
+  const other = taskWork(dirs, run, "US-2", "badge.rs");
+  step(dirs, run, "task-land", { key: "US-2", head: other.head });
+
+  const body = step(dirs, run, "task-open", { key: "US-1" });
+
+  assert.deepEqual(pick(body), { ok: true, dir, base: other.head, restored: true });
+  assert.deepEqual(subjects(dir, `${other.head}..HEAD`), ["feat: label.rs", "feat: badge.rs"]);
+  assert.deepEqual([git(dir, "diff", "--name-only", `${other.head}..HEAD~1`), git(dir, "diff", "--name-only", "HEAD~1..HEAD")], ["", "label.rs\n"]);
+  assert.deepEqual([...where(dir).slice(1), taskOf(dirs)], ["deliver/board", "", { key: "US-1", base: other.head }]);
+});
+
+test("task-open refuses, for good, a shelved task whose commits cannot be brought back for another reason than a conflict, such as a merge commit among them, with git's message: the folder is clean at the landed commit, the commits stay on story/<key>, and no task is open", (t) => {
+  const dirs = scratch(t, [story("US-1"), story("US-2")]);
+  const { run } = start(dirs);
+  const { dir } = taskWork(dirs, run, "US-1", "badge.rs");
+  git(dir, "checkout", "-q", "-b", "side", "HEAD~1");
+  commit(dir, "side.rs");
+  git(dir, "checkout", "-q", "deliver/board");
+  git(dir, "merge", "-q", "--no-ff", "-m", "merge side", "side");
+  const kept = git(dir, "rev-parse", "HEAD").trim();
+  step(dirs, run, "task-shelve", { key: "US-1" });
+  const other = taskWork(dirs, run, "US-2", "other.rs");
+  step(dirs, run, "task-land", { key: "US-2", head: other.head });
+
+  const body = step(dirs, run, "task-open", { key: "US-1" });
+
+  assert.deepEqual([body.ok, body.retry], [false, false]);
+  assert.match(body.error, /^the commits of story\/US-1 could not be brought back onto deliver\/board: /);
+  assert.deepEqual([where(dir), sha(dirs, "refs/heads/story/US-1"), existsSync(taskFile(dirs))], [[other.head, "deliver/board", ""], kept, false]);
+  assert.doesNotMatch(git(dir, "status"), /cherry-pick/i);
+});
+
+test("a task-open cut off in the middle of bringing a shelved task's commits back is carried on by its repeat, which puts the folder back at the landed commit and brings them back again: each commit is there once", async (t) => {
+  const dirs = scratch(t, [story("US-1"), story("US-2")]);
+  const { run } = start(dirs);
+  const { dir } = taskWork(dirs, run, "US-1", "badge.rs");
+  commit(dir, "label.rs");
+  step(dirs, run, "task-shelve", { key: "US-1" });
+  const other = taskWork(dirs, run, "US-2", "other.rs");
+  step(dirs, run, "task-land", { key: "US-2", head: other.head });
+  // The hook holds the cherry-pick after its first commit, once, for as long as the test's folders are there.
+  const held = join(dirs.root, "held");
+  hook(dirs, "post-commit", `[ -e "${held}" ] && exit 0; touch "${held}"; i=0; while [ -d "${dirs.root}" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done`);
+  const obj = { opId: "open-cut", key: "US-1" };
+
+  await cutOff(t, dirs, run, "task-open", obj, () => existsSync(held));
+  const half = subjects(dir, `${other.head}..HEAD`);
+  const marker = appliedOf(dirs, run, "task-open")["open-cut"];
+  const again = step(dirs, run, "task-open", obj);
+
+  assert.deepEqual([half, marker.pending, marker.restoring], [["feat: badge.rs"], true, true]);
+  assert.deepEqual(pick(again), { ok: true, dir, base: other.head, restored: true });
+  assert.deepEqual(subjects(dir, `${other.head}..HEAD`), ["feat: label.rs", "feat: badge.rs"]);
+  assert.deepEqual([...where(dir).slice(1), taskOf(dirs)], ["deliver/board", "", { key: "US-1", base: other.head }]);
+});
+
+test("a task-open cut off right after it wrote the task's record is answered by its repeat as the first try would have: restored true, though the repeat finds the task open and brings nothing back", async (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  step(dirs, run, "task-shelve", { key: "US-1" });
+  const { held, env } = holdAt(dirs, "HOLD_AFTER");
+  const obj = { opId: "open-cut", key: "US-1" };
+
+  await cutOff(t, dirs, run, "task-open", obj, () => existsSync(held), env);
+  const cut = [appliedOf(dirs, run, "task-open")["open-cut"].pending, taskOf(dirs)];
+  const again = step(dirs, run, "task-open", obj);
+
+  assert.deepEqual(cut, [true, { key: "US-1", base }]);
+  assert.deepEqual(pick(again), { ok: true, dir, base, restored: true });
+  assert.deepEqual(where(dir), [head, "deliver/board", ""]);
+});
+
+test("task-ready answers ready with the folder's HEAD, the commit to judge and land, for a task with a commit on deliver/<slug> and nothing uncommitted", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, head } = taskWork(dirs, run, "US-1");
+
+  const body = step(dirs, run, "task-ready", { key: "US-1" });
+
+  assert.deepEqual(pick(body), { ok: true, key: "US-1", outcome: "ready", head });
+  assert.deepEqual(where(dir), [head, "deliver/board", ""]);
+});
+
+test("task-ready gives dirty, with the files, for uncommitted changes in the delivery folder, which would not land, and leaves them", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir } = taskWork(dirs, run, "US-1");
+  writeFileSync(join(dir, "README"), "left uncommitted\n");
+  writeFileSync(join(dir, "notes.txt"), "untracked\n");
+
+  const body = step(dirs, run, "task-ready", { key: "US-1" });
+
+  assert.deepEqual(pick(body), { ok: true, key: "US-1", outcome: "dirty", files: ["README", "notes.txt"], count: 2, reason: `${dir} has uncommitted changes in 2 files, which would not land: commit or discard them` });
+  assert.equal(git(dir, "status", "--porcelain"), " M README\n?? notes.txt\n");
+});
+
+test("task-ready gives dirty for a rebase in progress in the delivery folder, which stays", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir } = step(dirs, run, "task-open", { key: "US-1" });
+  conflicting(dir);
+  assert.throws(() => git(dir, "rebase", "other"));
+
+  const body = step(dirs, run, "task-ready", { key: "US-1" });
+
+  assert.deepEqual(pick(body), { ok: true, key: "US-1", outcome: "dirty", files: ["README"], count: 1, reason: `a rebase of deliver/board is in progress in ${dir}: finish it or abort it, and commit the task's work on deliver/board` });
+  assert.ok(existsSync(join(dirs.repo, ".git", "worktrees", "_deliver", "rebase-merge")), "the rebase in progress stays");
+});
+
+test("task-ready gives dirty for a cherry-pick in progress in the delivery folder, which stays", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir } = step(dirs, run, "task-open", { key: "US-1" });
+  conflicting(dir);
+  assert.throws(() => git(dir, "cherry-pick", "other"));
+
+  const body = step(dirs, run, "task-ready", { key: "US-1" });
+
+  assert.deepEqual(pick(body), { ok: true, key: "US-1", outcome: "dirty", files: ["README"], count: 1, reason: `a cherry-pick is in progress in ${dir}: finish it or abort it, and commit the task's work on deliver/board` });
+  assert.ok(existsSync(join(dirs.repo, ".git", "worktrees", "_deliver", "CHERRY_PICK_HEAD")), "the cherry-pick in progress stays");
+});
+
+test("task-ready gives dirty for an index.lock that a stopped git command left in the delivery folder, and leaves it", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir } = taskWork(dirs, run, "US-1");
+  const lock = join(dirs.repo, ".git", "worktrees", "_deliver", "index.lock");
   writeFileSync(lock, "");
-  // US-5's implementer left another branch checked out, with a change it did not commit.
-  const away = storyWork(dirs, run, "US-5");
-  git(away, "checkout", "-q", "-b", "side");
-  writeFileSync(join(away, "README"), "left on side\n");
-  storyWork(dirs, run, "US-3");
+
+  const body = step(dirs, run, "task-ready", { key: "US-1" });
+
+  assert.deepEqual(pick(body), { ok: true, key: "US-1", outcome: "dirty", files: [], count: 0, reason: `${dir} has ${lock}, which a git command that was stopped left, and every git command there that writes fails on it: remove it once no git command runs there` });
+  assert.equal(existsSync(lock), true);
+});
+
+test("task-ready gives wrong_branch for a delivery folder on another branch, or on a detached HEAD with a commit that is not on deliver/<slug>, naming what is checked out and the commits that would not land; the folder stays as it is", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir } = taskWork(dirs, run, "US-1");
+  git(dir, "checkout", "-q", "-b", "fix-badge");
+  const loose = commit(dir, "fix.rs");
+
+  const named = step(dirs, run, "task-ready", { key: "US-1" });
+  git(dir, "checkout", "-q", "--detach");
+  const headless = step(dirs, run, "task-ready", { key: "US-1" });
+
+  const one = `${loose.slice(0, 7)} feat: fix.rs`;
+  assert.deepEqual(pick(named), { ok: true, key: "US-1", outcome: "wrong_branch", head: "fix-badge", commits: [one], reason: `${dir} has the branch fix-badge checked out, not deliver/board: only deliver/board lands, so its 1 commit not on deliver/board would be lost (${one}). Commit on deliver/board` });
+  assert.deepEqual(pick(headless), { ok: true, key: "US-1", outcome: "wrong_branch", head: null, commits: [one], reason: `${dir} has a detached HEAD at ${loose.slice(0, 7)} checked out, not deliver/board: only deliver/board lands, so its 1 commit not on deliver/board would be lost (${one}). Commit on deliver/board` });
+  assert.deepEqual(where(dir), [loose, "HEAD", ""]);
+});
+
+test("task-ready puts a clean delivery folder with a detached HEAD at a commit of deliver/<slug> back on the branch, and judges the task there: the one case in which it writes", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  git(dir, "checkout", "-q", "--detach", base);
+  const detached = where(dir);
+
+  const body = step(dirs, run, "task-ready", { key: "US-1" });
+
+  assert.deepEqual(detached, [base, "HEAD", ""]);
+  assert.deepEqual(pick(body), { ok: true, key: "US-1", outcome: "ready", head });
+  assert.deepEqual(where(dir), [head, "deliver/board", ""]);
+});
+
+test("task-ready gives rewound for a task that amended the commit it started from: what lands must hold everything that landed before", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
   landOn(dirs, "deliver/board", "landed.rs");
-  const refusing = () => hook(dirs, "pre-rebase", "exit 1");
+  const { run } = start(dirs);
+  const { dir, base } = step(dirs, run, "task-open", { key: "US-1" });
+  git(dir, "commit", "-q", "--amend", "-m", "feat: landed.rs, reworded");
+  const head = commit(dir, "badge.rs");
 
-  const changed = step(dirs, run, "lane-prepare", { key: "US-1" });
-  const midRebase = step(dirs, run, "lane-prepare", { key: "US-2" });
-  const stopped = step(dirs, run, "lane-prepare", { key: "US-4" });
-  const elsewhere = step(dirs, run, "lane-prepare", { key: "US-5" });
-  refusing();
-  const hooked = step(dirs, run, "lane-prepare", { key: "US-3" });
+  const body = step(dirs, run, "task-ready", { key: "US-1" });
 
-  assert.deepEqual(pick(changed), { ok: true, key: "US-1", outcome: "dirty", files: ["README", "notes.txt"], count: 2, reason: `${dirty} has uncommitted changes in 2 files, which would not land: commit or discard them` });
-  assert.deepEqual(pick(midRebase), { ok: true, key: "US-2", outcome: "dirty", files: ["README"], count: 1, reason: `a rebase of story/US-2 is in progress in ${stuck}: finish it or abort it, and commit the story's work on story/US-2` });
-  assert.ok(existsSync(join(dirs.repo, ".git", "worktrees", "US-2", "rebase-merge")), "the rebase in progress stays");
-  assert.deepEqual(pick(stopped), { ok: true, key: "US-4", outcome: "dirty", files: [], count: 0, reason: `${locked} has ${lock}, which a git command that was stopped left, and every git command there that writes fails on it: remove it once no git command runs there` });
-  assert.deepEqual(pick(elsewhere), { ok: true, key: "US-5", outcome: "dirty", files: ["README"], count: 1, reason: `${away} has uncommitted changes in 1 file, which would not land: commit or discard them` });
-  assert.deepEqual([existsSync(lock), git(away, "rev-parse", "--abbrev-ref", "HEAD").trim()], [true, "side"]);
-  assert.equal(hooked.outcome, "infra");
-  assert.match(hooked.reason, /^the rebase of story\/US-3 onto deliver\/board failed: .*pre-rebase hook refused to rebase/);
+  assert.deepEqual(pick(body), { ok: true, key: "US-1", outcome: "rewound", reason: `deliver/board is at ${head.slice(0, 7)} in ${dir}, which does not come after ${base.slice(0, 7)}, the commit the task started from: a commit that had landed was amended or reset away. Put the task's commits on top of ${base.slice(0, 7)}, and leave that commit and those before it as they are` });
+  assert.deepEqual(where(dir), [head, "deliver/board", ""]);
 });
 
-test("lane-prepare does nothing in a story folder that is not a worktree of its own: in one that lost its .git file, inside a repository stopped in a rebase, that rebase stays as it was", (t) => {
+test("task-ready gives rewound for a delivery folder whose HEAD was reset to behind the landed commit", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  landOn(dirs, "deliver/board", "landed.rs");
+  const { run } = start(dirs);
+  const { dir, base } = step(dirs, run, "task-open", { key: "US-1" });
+  git(dir, "reset", "-q", "--hard", "HEAD~1");
+  const behind = git(dir, "rev-parse", "HEAD").trim();
+
+  const body = step(dirs, run, "task-ready", { key: "US-1" });
+
+  assert.deepEqual([body.outcome, body.reason], ["rewound", `deliver/board is at ${behind.slice(0, 7)} in ${dir}, which does not come after ${base.slice(0, 7)}, the commit the task started from: a commit that had landed was amended or reset away. Put the task's commits on top of ${base.slice(0, 7)}, and leave that commit and those before it as they are`]);
+  assert.equal(sha(dirs, landedRef), base);
+});
+
+test("task-ready gives rewound for a HEAD that comes after the task's base but not after the landed commit, which moved since", (t) => {
   const dirs = scratch(t, [story("US-1")]);
   const { run } = start(dirs);
-  const wt = storyWork(dirs, run, "US-1");
-  // The folder around the checkout is a repository of its own, stopped in a rebase on a conflict.
-  const outer = (...argv) => git(dirs.root, ...argv);
-  outer("init", "-q", "-b", "main");
-  outer("config", "user.email", "test@example.com");
-  outer("config", "user.name", "Test");
-  writeFileSync(join(dirs.root, ".gitignore"), "app/\napp-stories/\nbin/\nomni-state.json*\n");
-  writeFileSync(join(dirs.root, "notes.txt"), "base\n");
-  outer("add", ".gitignore", "notes.txt");
-  outer("commit", "-q", "-m", "base");
-  outer("checkout", "-q", "-b", "side");
-  writeFileSync(join(dirs.root, "notes.txt"), "side\n");
-  outer("commit", "-q", "-am", "side");
-  outer("checkout", "-q", "main");
-  writeFileSync(join(dirs.root, "notes.txt"), "main\n");
-  outer("commit", "-q", "-am", "main");
-  assert.throws(() => outer("rebase", "side"));
-  rmSync(join(wt, ".git"));
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  // Another writer landed a commit that the folder does not hold.
+  const aside = join(dirs.root, "aside");
+  git(dirs.repo, "worktree", "add", "-q", "--detach", aside, base);
+  const landed = commit(aside, "elsewhere.rs");
+  git(dirs.repo, "update-ref", landedRef, landed);
 
-  const body = step(dirs, run, "lane-prepare", { key: "US-1" });
+  const body = step(dirs, run, "task-ready", { key: "US-1" });
 
-  assert.deepEqual(pick(body), { ok: true, key: "US-1", outcome: "missing", reason: `${wt} is not a worktree of ${dirs.repo} of its own, so git does nothing in it` });
-  assert.ok(existsSync(join(dirs.root, ".git", "rebase-merge")), "the outer rebase is still in progress");
+  assert.deepEqual([body.outcome, body.reason], ["rewound", `deliver/board is at ${head.slice(0, 7)} in ${dir}, which does not come after ${landed.slice(0, 7)}, the landed commit: a commit that had landed was amended or reset away. Put the task's commits on top of ${landed.slice(0, 7)}, and leave that commit and those before it as they are`]);
 });
 
-test("a lane-prepare cut off in the middle of its rebase is carried on by its repeat, which undoes that rebase of story/<key> and does it again", async (t) => {
+test("task-ready gives empty for a task with no commit since the commit it started from", (t) => {
   const dirs = scratch(t, [story("US-1")]);
-  const { run, lane } = start(dirs);
-  const wt = storyWork(dirs, run, "US-1");
+  const { run } = start(dirs);
+  const { dir, base } = step(dirs, run, "task-open", { key: "US-1" });
+
+  const body = step(dirs, run, "task-ready", { key: "US-1" });
+
+  assert.deepEqual(pick(body), { ok: true, key: "US-1", outcome: "empty", reason: `deliver/board is at ${base.slice(0, 7)} in ${dir}, the commit the task started from: the task has no commit` });
+});
+
+test("task-ready refuses, for good, a key that is not the task open in the delivery folder: with no task open, and with another one, which it names", (t) => {
+  const dirs = scratch(t, [story("US-1"), story("US-2")]);
+  const { run } = start(dirs);
+  const { dir } = taskWork(dirs, run, "US-1");
+  step(dirs, run, "task-shelve", { key: "US-1" });
+
+  const none = step(dirs, run, "task-ready", { key: "US-1" });
+  step(dirs, run, "task-open", { key: "US-1" });
+  const other = step(dirs, run, "task-ready", { key: "US-2" });
+
+  assert.deepEqual([none.ok, none.retry, none.error], [false, false, `US-1 is not the task open in ${dir}: task-open opens it`]);
+  assert.deepEqual([other.ok, other.retry, other.error], [false, false, `US-2 is not the task open in ${dir}, US-1 is: task-open opens it`]);
+});
+
+test("a task-ready repeated with its opId gets its first answer back, whatever the folder holds by then; under a new opId the folder is judged again", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir } = taskWork(dirs, run, "US-1");
+  const obj = { opId: "ready-1", key: "US-1" };
+
+  const first = step(dirs, run, "task-ready", obj);
+  writeFileSync(join(dir, "wip.rs"), "wip\n");
+  const again = step(dirs, run, "task-ready", obj);
+  const fresh = step(dirs, run, "task-ready", { key: "US-1" });
+
+  assert.deepEqual([first.outcome, again, fresh.outcome], ["ready", first, "dirty"]);
+});
+
+test("work-back puts a delivery folder left detached at the landed commit on deliver/<slug> again, at the task's commit, without what was left uncommitted there: a file in the checkout's way does not stop it", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  git(dir, "checkout", "-q", "--detach", base);
+  writeFileSync(join(dir, "badge.rs"), "written by a verifier\n");
+  writeFileSync(join(dir, "README"), "edited by a verifier\n");
+
+  const body = step(dirs, run, "work-back");
+
+  assert.deepEqual(pick(body), { ok: true, head });
+  assert.deepEqual([where(dir), readFileSync(join(dir, "badge.rs"), "utf8")], [[head, "deliver/board", ""], "badge.rs\n"]);
+});
+
+test("a work-back run again finds the delivery folder on deliver/<slug> and leaves it as it is, with what is uncommitted there", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  git(dir, "checkout", "-q", "--detach", base);
+  step(dirs, run, "work-back");
+  writeFileSync(join(dir, "wip.rs"), "wip\n");
+
+  const again = step(dirs, run, "work-back");
+
+  assert.deepEqual(pick(again), { ok: true, head });
+  assert.deepEqual(where(dir), [head, "deliver/board", "?? wip.rs\n"]);
+});
+
+test("task-ready, files, work-back, work-clean, task-land and tests-land refuse, for good, a run whose delivery folder is missing: task-open makes it", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run, tip } = start(dirs);
+  git(dirs.repo, "worktree", "remove", work(dirs));
+
+  const bodies = [["task-ready", { key: "US-1" }], ["files", { key: "US-1" }], ["work-back", {}], ["work-clean", { to: tip }], ["task-land", { key: "US-1", head: tip }], ["tests-land", {}]].map(([name, fields]) => step(dirs, run, name, fields));
+
+  for (const body of bodies) assert.deepEqual([body.ok, body.retry, body.error], [false, false, `no delivery worktree ${work(dirs)}: task-open makes it`]);
+  assert.deepEqual([existsSync(work(dirs)), sha(dirs, landedRef), dirs.writes()], [false, tip, []]);
+});
+
+test("work-clean puts deliver/<slug> in the delivery folder back at a commit and throws away what is uncommitted, and says what: the commits made after it, edits and untracked files go, ignored files stay", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  writeFileSync(join(dirs.repo, ".gitignore"), ".omni/\ntarget/\n");
+  git(dirs.repo, "commit", "-q", "-am", "ignore target");
+  const { run } = start(dirs);
+  const { dir, head } = taskWork(dirs, run, "US-1");
+  // The verifier committed a test after the task was judged, and left more behind.
+  commit(dir, "badge.test");
+  writeFileSync(join(dir, "badge.rs"), "edited\n");
+  writeFileSync(join(dir, "stray.txt"), "untracked\n");
+  mkdirSync(join(dir, "target"));
+  writeFileSync(join(dir, "target", "build.out"), "warm\n");
+
+  const body = step(dirs, run, "work-clean", { to: head });
+
+  assert.deepEqual(pick(body), { ok: true, discarded: ["badge.rs", "stray.txt"], count: 2, commits: 1, head });
+  assert.deepEqual([where(dir), existsSync(join(dir, "badge.test")), readFileSync(join(dir, "target", "build.out"), "utf8")], [[head, "deliver/board", ""], false, "warm\n"]);
+});
+
+test("work-clean refuses, for good, a commit that does not descend from the landed one, and the folder stays as it is", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
   const tip = landOn(dirs, "deliver/board", "landed.rs");
-  // A rebase checks the base out, and its post-checkout hook holds it there.
-  // The hook says so when it runs, after that checkout has let index.lock go;
-  // the rebase-merge folder is there before the checkout, and a cut-off then
-  // leaves index.lock behind.
-  const checkedOut = join(dirs.root, "checked-out");
-  const held = hook(dirs, "post-checkout", `[ -d "$(git rev-parse --git-path rebase-merge)" ] && touch "${checkedOut}" && sleep 30; exit 0`);
-  const state = join(dirs.repo, ".git", "worktrees", "US-1", "rebase-merge");
+  const { run } = start(dirs);
+  const { dir, head } = taskWork(dirs, run, "US-1");
+  writeFileSync(join(dir, "wip.rs"), "wip\n");
+  const before = sha(dirs, `${tip}^`);
 
-  await cutOff(t, dirs, run, "lane-prepare", { opId: "prepare-cut", key: "US-1" }, () => existsSync(checkedOut));
-  rmSync(held);
-  const again = step(dirs, run, "lane-prepare", { opId: "prepare-cut", key: "US-1" });
+  const body = step(dirs, run, "work-clean", { to: before });
 
-  assert.deepEqual([again.outcome, again.base], ["ready", tip]);
-  assert.deepEqual([existsSync(state), git(wt, "rev-parse", "--abbrev-ref", "HEAD").trim(), git(wt, "rev-parse", "HEAD^").trim(), git(lane, "rev-parse", "HEAD").trim()], [false, "story/US-1", tip, again.candidate]);
+  assert.deepEqual([body.ok, body.retry, body.error], [false, false, `${before} does not descend from ${tip.slice(0, 7)}, the landed commit of deliver/board`]);
+  assert.deepEqual(where(dir), [head, "deliver/board", "?? wip.rs\n"]);
 });
 
-test("lane-prepare gives missing for a story worktree without its branch", (t) => {
+test("work-clean refuses, for good, a delivery folder that is not on deliver/<slug>: nothing is reset there", (t) => {
   const dirs = scratch(t, [story("US-1")]);
   const { run } = start(dirs);
-  git(dirs.repo, "worktree", "add", "-q", "--detach", join(dirs.root, "app-stories", "US-1"));
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  git(dir, "checkout", "-q", "--detach");
+  writeFileSync(join(dir, "wip.rs"), "wip\n");
 
-  const body = step(dirs, run, "lane-prepare", { key: "US-1" });
+  const body = step(dirs, run, "work-clean", { to: base });
 
-  assert.deepEqual(pick(body), { ok: true, key: "US-1", outcome: "missing", reason: "no branch story/US-1" });
+  assert.deepEqual([body.ok, body.retry, body.error], [false, false, `${dir} has a detached HEAD at ${head.slice(0, 7)} checked out, not deliver/board, so nothing is reset there`]);
+  assert.deepEqual(where(dir), [head, "HEAD", "?? wip.rs\n"]);
 });
 
-test("lane-land lands the lane's HEAD, the candidate with the test author's commits on it, by a compare-and-swap of deliver/<slug>; the story is done with its files, criteria ticked and findings resolved, and its worktree and branch are gone at once", async (t) => {
+test("a work-clean run again finds nothing left to throw away, and the delivery folder where the first one put it", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, head } = taskWork(dirs, run, "US-1");
+  commit(dir, "badge.test");
+  writeFileSync(join(dir, "stray.txt"), "untracked\n");
+
+  const first = step(dirs, run, "work-clean", { to: head });
+  const again = step(dirs, run, "work-clean", { to: head });
+
+  assert.deepEqual([pick(first), pick(again)], [{ ok: true, discarded: ["stray.txt"], count: 1, commits: 1, head }, { ok: true, discarded: [], count: 0, commits: 0, head }]);
+  assert.deepEqual(where(dir), [head, "deliver/board", ""]);
+});
+
+test("work-clean without to throws away what is uncommitted at the delivery folder's own HEAD, which it answers as head: the commits of the track's test author stay", (t) => {
+  const dirs = scratch(t);
+  const { run, tip } = start(dirs);
+  const dir = work(dirs);
+  const tested = commit(dir, "badge.test");
+  writeFileSync(join(dir, "README"), "a mutant\n");
+  writeFileSync(join(dir, "stray.txt"), "untracked\n");
+
+  const body = step(dirs, run, "work-clean", {});
+
+  assert.deepEqual(pick(body), { ok: true, discarded: ["README", "stray.txt"], count: 2, commits: 0, head: tested });
+  assert.deepEqual([where(dir), sha(dirs, landedRef)], [[tested, "deliver/board", ""], tip]);
+});
+
+test("work-clean refuses, for good, to put the delivery folder back at the commit a task that is open started from: its commits would go with no story/<key> to keep them, which is task-shelve's to do, and the folder stays as it is", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  writeFileSync(join(dir, "wip.rs"), "wip\n");
+
+  const body = step(dirs, run, "work-clean", { to: base });
+
+  assert.deepEqual([body.ok, body.retry, body.error], [false, false, `the task US-1 is open in ${dir}, and ${base.slice(0, 7)} is the commit it started from: task-shelve takes its commits off deliver/board`]);
+  assert.deepEqual([where(dir), git(dirs.repo, "branch", "--list", "story/*")], [[head, "deliver/board", "?? wip.rs\n"], ""]);
+});
+
+test("task-land moves refs/omni/landed/<slug> to the delivery folder's HEAD, the commit that was judged, and the task is done with its files, its criteria ticked and its findings resolved; run.json keeps the landing, and the record of the task is gone", (t) => {
   const criteria = [{ text: "The badge is red", human_check: false }, { text: "It looks right", human_check: true }];
   const dirs = scratch(t, [story("US-1", { status: "reviewed", criteria, findings: [{ stage: "review", text: "[attempt 1] The badge is blue", files: [], resolved: false }] })]);
-  const { run, lane } = start(dirs);
-  const wt = storyWork(dirs, run, "US-1");
+  const { run } = start(dirs);
+  const { dir, base } = taskWork(dirs, run, "US-1");
+  const head = commit(dir, "badge.test");
   step(dirs, run, "claim", { key: "US-1", stage: "testing" });
-  const { base, candidate } = step(dirs, run, "lane-prepare", { key: "US-1" });
-  const tested = commit(lane, "badge.test");
-  const head = sha(dirs, "HEAD");
 
-  const body = step(dirs, run, "lane-land", { key: "US-1", base });
+  const body = step(dirs, run, "task-land", { key: "US-1", head });
 
-  assert.deepEqual(pick(body), { ok: true, key: "US-1", landed: true, base, final: tested, files: 2, removed: true });
-  assert.deepEqual([sha(dirs, "refs/heads/deliver/board"), git(dirs.repo, "rev-parse", `${tested}^`).trim()], [tested, candidate]);
+  assert.deepEqual(pick(body), { ok: true, landed: true, base, final: head });
+  assert.deepEqual([sha(dirs, landedRef), where(dir)], [head, [head, "deliver/board", ""]]);
   const done = dirs.story("US-1");
   assert.deepEqual([done.status, done.files_changed], ["done", ["badge.rs", "badge.test"]]);
   assert.deepEqual(done.criteria.map((c) => [c.ticked, !!c.pending]), [[true, false], [true, true]]);
   assert.deepEqual(done.findings.map((f) => f.resolved), [true]);
-  assert.deepEqual([existsSync(wt), git(dirs.repo, "branch", "--list", "story/US-1")], [false, ""]);
-  assert.doesNotMatch(git(dirs.repo, "worktree", "list", "--porcelain"), /US-1/);
-  assert.ok(await eventually(() => readdirSync(join(dirs.root, "app-stories", "_trash")).length === 0), "its files went in the background");
-  assert.deepEqual([sha(dirs, "HEAD"), git(dirs.repo, "status", "--porcelain")], [head, ""]);
-  assert.deepEqual(JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8")).landed, [{ key: "US-1", base, final: tested }]);
+  assert.deepEqual(JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8")).landed, [{ key: "US-1", base, final: head }]);
+  assert.equal(existsSync(taskFile(dirs)), false);
 });
 
-test("lane-land refuses a branch that moved since the base: deliver/<slug> stays where it moved to, and the story is not done", (t) => {
-  const dirs = scratch(t, [story("US-1", { status: "reviewed" })]);
+test("task-land of a task that was shelved before removes story/<key> and refs/omni/base/<key>: its commits have landed", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
   const { run } = start(dirs);
-  const wt = storyWork(dirs, run, "US-1");
-  step(dirs, run, "claim", { key: "US-1", stage: "testing" });
-  const { base } = step(dirs, run, "lane-prepare", { key: "US-1" });
-  const moved = landOn(dirs, "deliver/board", "other.rs");
+  const { head } = taskWork(dirs, run, "US-1");
+  step(dirs, run, "task-shelve", { key: "US-1" });
+  step(dirs, run, "task-open", { key: "US-1" });
+  const kept = [git(dirs.repo, "branch", "--list", "story/US-1").trim(), git(dirs.repo, "for-each-ref", "--format=%(refname)", "refs/omni/base").trim()];
 
-  const body = step(dirs, run, "lane-land", { key: "US-1", base });
+  const body = step(dirs, run, "task-land", { key: "US-1", head });
 
-  assert.deepEqual(pick(body), { ok: true, key: "US-1", landed: false, reason: `deliver/board moved to ${moved.slice(0, 7)} since the base ${base.slice(0, 7)}` });
-  assert.equal(sha(dirs, "refs/heads/deliver/board"), moved);
-  assert.deepEqual([dirs.story("US-1").status, existsSync(wt)], ["testing", true]);
+  assert.deepEqual(kept, ["story/US-1", "refs/omni/base/US-1"]);
+  assert.deepEqual([body.landed, body.final, sha(dirs, landedRef)], [true, head, head]);
+  assert.deepEqual([git(dirs.repo, "branch", "--list", "story/US-1"), git(dirs.repo, "for-each-ref", "refs/omni/base")], ["", ""]);
 });
 
-test("lane-land refuses a lane HEAD that does not descend from the base, or does not hold the story's branch, as the lane's state, inLane, and moves nothing", (t) => {
-  const dirs = scratch(t, [story("US-1", { status: "reviewed" })]);
-  const { run, lane } = start(dirs);
-  storyWork(dirs, run, "US-1");
+test("task-land refuses a delivery folder whose HEAD is not head, the commit that was judged: a commit made after it does not land unjudged, and the task stays open", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  const later = commit(dir, "after.rs");
+
+  const body = step(dirs, run, "task-land", { key: "US-1", head });
+
+  assert.deepEqual(pick(body), { ok: true, landed: false, reason: `the delivery worktree is at ${later.slice(0, 7)}, not at ${head.slice(0, 7)}, the commit that was checked` });
+  assert.deepEqual([sha(dirs, landedRef), dirs.story("US-1").status, taskOf(dirs)], [base, "backlog", { key: "US-1", base }]);
+});
+
+test("task-land refuses a delivery folder with uncommitted changes: what lands must be what was checked", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  writeFileSync(join(dir, "badge.rs"), "fixed\n");
+
+  const body = step(dirs, run, "task-land", { key: "US-1", head });
+
+  assert.deepEqual(pick(body), { ok: true, landed: false, reason: "the delivery worktree has uncommitted changes in 1 file (badge.rs): what lands must be what was checked, so work-clean it and check it again" });
+  assert.deepEqual([sha(dirs, landedRef), dirs.story("US-1").status], [base, "backlog"]);
+});
+
+test("task-land refuses a delivery folder that is not on deliver/<slug>", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  git(dir, "checkout", "-q", "--detach");
+
+  const body = step(dirs, run, "task-land", { key: "US-1", head });
+
+  assert.deepEqual(pick(body), { ok: true, landed: false, reason: `the delivery worktree has a detached HEAD at ${head.slice(0, 7)} checked out, not deliver/board` });
+  assert.deepEqual([sha(dirs, landedRef), dirs.story("US-1").status], [base, "backlog"]);
+});
+
+test("task-land refuses a head that does not descend from the landed commit, as after an amend of it, and the landed ref stays", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
   const tip = landOn(dirs, "deliver/board", "landed.rs");
-  step(dirs, run, "claim", { key: "US-1", stage: "testing" });
-  const { base } = step(dirs, run, "lane-prepare", { key: "US-1" });
-  const story1 = sha(dirs, "refs/heads/story/US-1");
+  const { run } = start(dirs);
+  const { dir } = step(dirs, run, "task-open", { key: "US-1" });
+  git(dir, "commit", "-q", "--amend", "-m", "feat: landed.rs, reworded");
+  const head = commit(dir, "badge.rs");
 
-  git(lane, "checkout", "-q", "--detach", base);
-  const testsOnly = commit(lane, "only.test");
-  const dropped = step(dirs, run, "lane-land", { key: "US-1", base });
-  git(lane, "checkout", "-q", "--detach", `${base}^`);
-  const offBase = commit(lane, "elsewhere.test");
-  const elsewhere = step(dirs, run, "lane-land", { key: "US-1", base });
+  const body = step(dirs, run, "task-land", { key: "US-1", head });
 
-  assert.deepEqual([dropped.landed, dropped.reason, dropped.inLane], [false, `the lane's HEAD ${testsOnly.slice(0, 7)} does not hold story/US-1 at ${story1.slice(0, 7)}`, true]);
-  assert.deepEqual([elsewhere.landed, elsewhere.reason, elsewhere.inLane], [false, `the lane's HEAD ${offBase.slice(0, 7)} does not descend from the base ${base.slice(0, 7)}`, true]);
-  assert.deepEqual([sha(dirs, "refs/heads/deliver/board"), dirs.story("US-1").status], [tip, "testing"]);
+  assert.deepEqual(pick(body), { ok: true, landed: false, reason: `${head.slice(0, 7)} does not descend from ${tip.slice(0, 7)}, the landed commit of deliver/board` });
+  assert.deepEqual([sha(dirs, landedRef), dirs.story("US-1").status], [tip, "backlog"]);
 });
 
-test("lane-land refuses a lane worktree with a branch checked out, as the lane's state, inLane: a commit the test author made on deliver/<slug> there moved the branch without a swap, so the branch goes back to the base by a compare-and-swap and the lane is detached; with another branch checked out, deliver/<slug> stays where it is, moved by another writer as it may be; and a lane HEAD is not landed when the story has no branch", (t) => {
-  const dirs = scratch(t, [story("US-1", { status: "reviewed" }), story("US-2", { status: "reviewed" })]);
-  const { run, lane } = start(dirs);
-  storyWork(dirs, run, "US-1");
-  step(dirs, run, "claim", { key: "US-1", stage: "testing" });
-  const { base } = step(dirs, run, "lane-prepare", { key: "US-1" });
-  git(lane, "checkout", "-q", "deliver/board");
-  const moved = commit(lane, "badge.test");
-  const where = () => [sha(dirs, "refs/heads/deliver/board"), git(lane, "rev-parse", "--abbrev-ref", "HEAD").trim()];
-
-  const onBranch = step(dirs, run, "lane-land", { key: "US-1", base });
-  const afterOnBranch = where();
-  step(dirs, run, "lane-reset");
-  git(lane, "checkout", "-q", "-b", "tests");
-  const tests = commit(lane, "other.test");
-  const elsewhere = landOn(dirs, "deliver/board", "elsewhere.rs");
-  const onOther = step(dirs, run, "lane-land", { key: "US-1", base });
-  const afterOnOther = [...where(), git(lane, "rev-parse", "HEAD").trim()];
-  const noBranch = step(dirs, run, "lane-land", { key: "US-2", base });
-
-  assert.deepEqual(pick(onBranch), { ok: true, key: "US-1", landed: false, inLane: true, reason: `the lane worktree had deliver/board checked out, not a detached HEAD: a commit there moves that branch without the compare-and-swap. deliver/board is back at the base ${base.slice(0, 7)}, from ${moved.slice(0, 7)}, and the lane is now detached` });
-  assert.deepEqual(afterOnBranch, [base, "HEAD"]);
-  assert.deepEqual(pick(onOther), { ok: true, key: "US-1", landed: false, inLane: true, reason: "the lane worktree had tests checked out, not a detached HEAD: a commit there moves that branch without the compare-and-swap. The lane is now detached" });
-  assert.deepEqual(afterOnOther, [elsewhere, "HEAD", tests]);
-  assert.deepEqual(pick(noBranch), { ok: true, key: "US-2", landed: false, reason: "there is no branch story/US-2 to land" });
-  assert.deepEqual([dirs.story("US-1").status, dirs.story("US-2").status], ["testing", "reviewed"]);
-});
-
-test("lane-clean throws away what is uncommitted in the lane worktree and says what, keeping ignored files and its HEAD; lane-land refuses a lane with uncommitted changes, so a fix the test author left uncommitted never lands unchecked", (t) => {
-  const dirs = scratch(t, [story("US-1", { status: "reviewed" })]);
-  writeFileSync(join(dirs.repo, ".gitignore"), ".omni/\ntarget/\n");
-  git(dirs.repo, "commit", "-q", "-am", "ignore target");
-  const { run, lane } = start(dirs);
-  storyWork(dirs, run, "US-1");
-  step(dirs, run, "claim", { key: "US-1", stage: "testing" });
-  const { base } = step(dirs, run, "lane-prepare", { key: "US-1" });
-  // The test author fixed the story's code to pass its test, and committed only the test.
-  writeFileSync(join(lane, "badge.rs"), "fixed\n");
-  const tested = commit(lane, "badge.test");
-  mkdirSync(join(lane, "target"));
-  writeFileSync(join(lane, "target", "build.out"), "warm\n");
-
-  const refused = step(dirs, run, "lane-land", { key: "US-1", base });
-  const cleaned = step(dirs, run, "lane-clean");
-  const landed = step(dirs, run, "lane-land", { key: "US-1", base });
-
-  assert.deepEqual(pick(refused), { ok: true, key: "US-1", landed: false, inLane: true, reason: "the lane worktree has uncommitted changes in 1 file (badge.rs): what lands must be what was checked, so lane-clean it and check it again" });
-  assert.deepEqual(pick(cleaned), { ok: true, discarded: ["badge.rs"], count: 1 });
-  assert.deepEqual([readFileSync(join(lane, "badge.rs"), "utf8"), readFileSync(join(lane, "target", "build.out"), "utf8"), git(lane, "rev-parse", "HEAD").trim()], ["badge.rs\n", "warm\n", tested]);
-  assert.deepEqual([landed.landed, landed.final, sha(dirs, "refs/heads/deliver/board")], [true, tested, tested]);
-});
-
-test("a lane-land cut off after its swap is carried on by its repeat from its record of that swap: the branch moved once, and the story is done", async (t) => {
+test("a task-land cut off after it moved the ref is carried on by its repeat, which finds the ref at head already, writes what the first try did not, and answers with the base its marker kept", async (t) => {
   const dirs = scratch(t, [story("US-1", { status: "reviewed", criteria: [{ text: "The badge is red", human_check: false }] })]);
-  const { run, lane } = start(dirs);
-  storyWork(dirs, run, "US-1");
-  step(dirs, run, "claim", { key: "US-1", stage: "testing" });
-  const { base } = step(dirs, run, "lane-prepare", { key: "US-1" });
-  const tested = commit(lane, "badge.test");
-  const obj = { opId: "land-cut", key: "US-1", base };
+  const { run } = start(dirs);
+  const { base, head } = taskWork(dirs, run, "US-1");
+  const obj = { opId: "land-cut", key: "US-1", head };
 
-  await cutOff(t, dirs, run, "lane-land", obj, () => (dirs.story("US-1").files_changed || []).length > 0, { FAKE_OMNI_HANG_AFTER: "story files US-1" });
-  const marker = appliedOf(dirs, run, "lane-land")["land-cut"];
-  const again = step(dirs, run, "lane-land", obj);
+  await cutOff(t, dirs, run, "task-land", obj, () => (dirs.story("US-1").files_changed || []).length > 0, { FAKE_OMNI_HANG_AFTER: "story files US-1" });
+  const marker = appliedOf(dirs, run, "task-land")["land-cut"];
+  const moved = sha(dirs, landedRef);
+  const again = step(dirs, run, "task-land", obj);
 
-  assert.deepEqual([marker.pending, marker.swapped], [true, tested]);
-  assert.deepEqual([again.ok, again.landed, again.final, again.files], [true, true, tested, 2]);
-  assert.deepEqual([sha(dirs, "refs/heads/deliver/board"), dirs.story("US-1").status, dirs.story("US-1").criteria[0].ticked], [tested, "done", true]);
+  assert.deepEqual([marker.pending, marker.base, moved], [true, base, head]);
+  assert.deepEqual(pick(again), { ok: true, landed: true, base, final: head });
+  assert.deepEqual([sha(dirs, landedRef), dirs.story("US-1").status, dirs.story("US-1").criteria[0].ticked, existsSync(taskFile(dirs))], [head, "done", true, false]);
+  assert.deepEqual(JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8")).landed, [{ key: "US-1", base, final: head }]);
 });
 
-test("lane-land leaves the story's folder alone when it is not its worktree on story/<key>, and says so: removed false", (t) => {
+test("task-shelve takes a task's commits off deliver/<slug>: they stay on story/<key>, with the commit they were made on in refs/omni/base/<key>, the folder is back at that commit, and the record of the task is gone", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base } = taskWork(dirs, run, "US-1", "badge.rs");
+  const head = commit(dir, "label.rs");
+
+  const body = step(dirs, run, "task-shelve", { key: "US-1" });
+
+  assert.deepEqual(pick(body), { ok: true, shelved: 2, discarded: [], count: 0 });
+  assert.deepEqual([sha(dirs, "refs/heads/story/US-1"), sha(dirs, "refs/omni/base/US-1")], [head, base]);
+  assert.deepEqual([where(dir), sha(dirs, landedRef), existsSync(taskFile(dirs))], [[base, "deliver/board", ""], base, false]);
+});
+
+test("task-shelve throws away what the task left uncommitted, as park does, and says what; a task without a commit keeps no branch", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base } = step(dirs, run, "task-open", { key: "US-1" });
+  writeFileSync(join(dir, "README"), "left uncommitted\n");
+  writeFileSync(join(dir, "stray.txt"), "untracked\n");
+
+  const body = step(dirs, run, "task-shelve", { key: "US-1" });
+
+  assert.deepEqual(pick(body), { ok: true, shelved: 0, discarded: ["README", "stray.txt"], count: 2 });
+  assert.deepEqual([where(dir), git(dirs.repo, "branch", "--list", "story/US-1"), existsSync(taskFile(dirs))], [[base, "deliver/board", ""], "", false]);
+});
+
+test("a task-shelve cut off after its reset, before it cleared the record, is carried on by its repeat, which leaves story/<key> where the first try put it, not at the folder's HEAD, and answers with the commits it keeps", async (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  const { held, env } = holdAt(dirs, "HOLD_BEFORE");
+  const obj = { opId: "shelve-cut", key: "US-1" };
+
+  await cutOff(t, dirs, run, "task-shelve", obj, () => existsSync(held), env);
+  const cut = [appliedOf(dirs, run, "task-shelve")["shelve-cut"].pending, where(dir), taskOf(dirs)];
+  const again = step(dirs, run, "task-shelve", obj);
+
+  assert.deepEqual(cut, [true, [base, "deliver/board", ""], { key: "US-1", base }]);
+  assert.deepEqual(pick(again), { ok: true, shelved: 1, discarded: [], count: 0 });
+  assert.deepEqual([sha(dirs, "refs/heads/story/US-1"), sha(dirs, "refs/omni/base/US-1"), where(dir), existsSync(taskFile(dirs))], [head, base, [base, "deliver/board", ""], false]);
+});
+
+test("task-shelve of a key that is not the task open in the delivery folder does nothing and says so: with no task open, and with another one, whose work stays", (t) => {
+  const dirs = scratch(t, [story("US-1"), story("US-2")]);
+  const { run } = start(dirs);
+
+  const none = step(dirs, run, "task-shelve", { key: "US-2" });
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  writeFileSync(join(dir, "wip.rs"), "wip\n");
+  const other = step(dirs, run, "task-shelve", { key: "US-2" });
+
+  assert.deepEqual(pick(none), { ok: true, shelved: 0, discarded: [], count: 0, nothing: true, reason: `no task is open in ${work(dirs)}` });
+  assert.deepEqual(pick(other), { ok: true, shelved: 0, discarded: [], count: 0, nothing: true, reason: `the task open in ${dir} is US-1, not US-2` });
+  assert.deepEqual([where(dir), taskOf(dirs), git(dirs.repo, "branch", "--list", "story/*")], [[head, "deliver/board", "?? wip.rs\n"], { key: "US-1", base }, ""]);
+});
+
+test("task-shelve refuses, for good, a task whose delivery folder is gone, and its record stays", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base } = taskWork(dirs, run, "US-1");
+  git(dirs.repo, "worktree", "remove", "--force", dir);
+
+  const body = step(dirs, run, "task-shelve", { key: "US-1" });
+
+  assert.deepEqual([body.ok, body.retry, body.error], [false, false, `no delivery worktree ${dir}: task-open makes it`]);
+  assert.deepEqual(taskOf(dirs), { key: "US-1", base });
+});
+
+test("task-shelve of a task whose folder was left detached at the landed commit keeps the commits of deliver/<slug>, and puts the folder back on the branch", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  git(dir, "checkout", "-q", "--detach", base);
+
+  const body = step(dirs, run, "task-shelve", { key: "US-1" });
+
+  assert.deepEqual(pick(body), { ok: true, shelved: 1, discarded: [], count: 0 });
+  assert.deepEqual([sha(dirs, "refs/heads/story/US-1"), where(dir)], [head, [base, "deliver/board", ""]]);
+});
+
+test("task-shelve of a task that left a detached HEAD with a commit of its own keeps that commit with those under it, and puts the folder back on deliver/<slug> at the base", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base } = taskWork(dirs, run, "US-1");
+  git(dir, "checkout", "-q", "--detach");
+  const loose = commit(dir, "fix.rs");
+
+  const body = step(dirs, run, "task-shelve", { key: "US-1" });
+
+  assert.deepEqual(pick(body), { ok: true, shelved: 2, discarded: [], count: 0 });
+  assert.deepEqual([sha(dirs, "refs/heads/story/US-1"), where(dir)], [loose, [base, "deliver/board", ""]]);
+});
+
+test("task-shelve first ends what would stop it: an index.lock a stopped command left goes, and a rebase in progress is aborted, which gives the task's commit back for story/<key>", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base } = step(dirs, run, "task-open", { key: "US-1" });
+  const head = conflicting(dir);
+  assert.throws(() => git(dir, "rebase", "other"));
+  const lock = join(dirs.repo, ".git", "worktrees", "_deliver", "index.lock");
+  writeFileSync(lock, "");
+
+  const body = step(dirs, run, "task-shelve", { key: "US-1" });
+
+  assert.deepEqual(pick(body), { ok: true, shelved: 1, discarded: [], count: 0 });
+  assert.deepEqual([sha(dirs, "refs/heads/story/US-1"), where(dir)], [head, [base, "deliver/board", ""]]);
+  assert.deepEqual([existsSync(lock), existsSync(join(dirs.repo, ".git", "worktrees", "_deliver", "rebase-merge"))], [false, false]);
+});
+
+test("task-shelve ends a cherry-pick in progress and keeps what it picked: none is in progress after, so that the next task-open can bring commits back", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const { dir, base } = step(dirs, run, "task-open", { key: "US-1" });
+  conflicting(dir);
+  git(dir, "checkout", "-q", "other");
+  commit(dir, "more.rs");
+  git(dir, "checkout", "-q", "-b", "side", "deliver/board~1");
+  const first = commit(dir, "side.rs");
+  git(dir, "checkout", "-q", "deliver/board");
+  // side.rs is picked, then other's README stops the cherry-pick, with more.rs left to pick.
+  assert.throws(() => git(dir, "cherry-pick", first, "other~1", "other"));
+  const picked = git(dir, "rev-parse", "HEAD").trim();
+
+  const body = step(dirs, run, "task-shelve", { key: "US-1" });
+
+  assert.deepEqual(pick(body), { ok: true, shelved: 2, discarded: ["README"], count: 1 });
+  assert.deepEqual([sha(dirs, "refs/heads/story/US-1"), where(dir)], [picked, [base, "deliver/board", ""]]);
+  assert.doesNotMatch(git(dir, "status"), /cherry-pick/i);
+});
+
+test("task-shelve of a task whose landing was cut off after the landed ref moved leaves its landed commit on deliver/<slug>, where what is pushed is, and keeps it on story/<key> from the commit the task started at; task-open then brings it back as an empty commit, and the task lands", async (t) => {
   const dirs = scratch(t, [story("US-1", { status: "reviewed" })]);
-  const { run, lane } = start(dirs);
-  const wt = storyWork(dirs, run, "US-1");
-  step(dirs, run, "claim", { key: "US-1", stage: "testing" });
-  const { base } = step(dirs, run, "lane-prepare", { key: "US-1" });
-  commit(lane, "badge.test");
-  git(wt, "checkout", "-q", "-b", "other");
-
-  const body = step(dirs, run, "lane-land", { key: "US-1", base });
-
-  assert.deepEqual([body.landed, body.removed, dirs.story("US-1").status], [true, false, "done"]);
-  assert.deepEqual([existsSync(wt), git(wt, "rev-parse", "--abbrev-ref", "HEAD").trim()], [true, "other"]);
-});
-
-test("lane-land checks that the landed tree is the tested one: a branch moved again right after the swap is an error, and the story is not done", (t) => {
-  const dirs = scratch(t, [story("US-1", { status: "reviewed" })]);
   const { run } = start(dirs);
-  storyWork(dirs, run, "US-1");
-  step(dirs, run, "claim", { key: "US-1", stage: "testing" });
-  const { base, candidate } = step(dirs, run, "lane-prepare", { key: "US-1" });
-  // Another writer puts the branch back at the base as soon as the swap is committed.
-  const once = join(dirs.root, "race");
-  writeFileSync(once, base);
-  hook(dirs, "reference-transaction", [
-    '[ "$1" = committed ] || exit 0',
-    "while read old new ref; do",
-    `  if [ "$ref" = refs/heads/deliver/board ] && [ -f "${once}" ]; then`,
-    `    target=$(cat "${once}"); rm "${once}"`,
-    '    git update-ref refs/heads/deliver/board "$target"',
-    "  fi",
-    "done",
-  ].join("\n"));
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  await cutOff(t, dirs, run, "task-land", { opId: "land-cut", key: "US-1", head }, () => (dirs.story("US-1").files_changed || []).length > 0, { FAKE_OMNI_HANG_AFTER: "story files US-1" });
 
-  const body = step(dirs, run, "lane-land", { key: "US-1", base });
+  const shelved = step(dirs, run, "task-shelve", { key: "US-1" });
+  const kept = [where(dir), sha(dirs, landedRef), sha(dirs, "refs/heads/story/US-1"), sha(dirs, "refs/omni/base/US-1"), existsSync(taskFile(dirs))];
+  const opened = step(dirs, run, "task-open", { key: "US-1" });
+  const ready = step(dirs, run, "task-ready", { key: "US-1" });
+  const landed = step(dirs, run, "task-land", { key: "US-1", head: ready.head });
 
-  const tree = (rev) => git(dirs.repo, "rev-parse", `${rev}^{tree}`).trim().slice(0, 7);
-  assert.deepEqual([body.ok, body.error], [false, `deliver/board holds the tree ${tree(base)} after the landing, not ${tree(candidate)}, the tree of ${candidate.slice(0, 7)} that was tested`]);
-  assert.deepEqual([sha(dirs, "refs/heads/deliver/board"), dirs.story("US-1").status], [base, "testing"]);
+  assert.equal(shelved.shelved, 1);
+  assert.deepEqual(kept, [[head, "deliver/board", ""], head, head, base, false]);
+  assert.deepEqual([pick(opened), git(dir, "diff", "--name-only", `${head}..HEAD`)], [{ ok: true, dir, base: head, restored: true }, ""]);
+  assert.deepEqual([ready.outcome, landed.landed, sha(dirs, landedRef), dirs.story("US-1").status, dirs.story("US-1").files_changed], ["ready", true, ready.head, "done", ["badge.rs"]]);
 });
 
-test("lane-base and lane-reset put the lane worktree back at the tip of deliver/<slug>, clean and detached", (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const { run, lane } = start(dirs);
-  storyWork(dirs, run, "US-1");
-  const tip = landOn(dirs, "deliver/board", "landed.rs");
-  step(dirs, run, "lane-prepare", { key: "US-1" });
-  const dirty = () => {
-    writeFileSync(join(lane, "README"), "edited\n");
-    writeFileSync(join(lane, "stray.txt"), "untracked\n");
-  };
-
-  dirty();
-  const onBase = step(dirs, run, "lane-base");
-  const atBase = [git(lane, "rev-parse", "HEAD").trim(), git(lane, "rev-parse", "--abbrev-ref", "HEAD").trim(), git(lane, "status", "--porcelain")];
-  git(lane, "checkout", "-q", "--detach", "refs/heads/story/US-1");
-  dirty();
-  const reset = step(dirs, run, "lane-reset");
-
-  assert.deepEqual([onBase.tip, reset.tip], [tip, tip]);
-  assert.deepEqual(atBase, [tip, "HEAD", ""]);
-  assert.deepEqual([git(lane, "rev-parse", "HEAD").trim(), git(lane, "rev-parse", "--abbrev-ref", "HEAD").trim(), git(lane, "status", "--porcelain")], [tip, "HEAD", ""]);
-});
-
-test("lane-candidate puts the lane worktree back at the candidate lane-prepare gave, clean and detached, without what the test author committed; a candidate that is not a commit's full hash is refused", (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const { run, lane } = start(dirs);
-  storyWork(dirs, run, "US-1");
-  const { candidate } = step(dirs, run, "lane-prepare", { key: "US-1" });
-  commit(lane, "badge.test");
-  writeFileSync(join(lane, "stray.txt"), "left behind\n");
-
-  const body = step(dirs, run, "lane-candidate", { candidate });
-  const odd = step(dirs, run, "lane-candidate", { candidate: "HEAD~1" });
-
-  assert.deepEqual(pick(body), { ok: true, head: candidate });
-  assert.deepEqual([git(lane, "rev-parse", "HEAD").trim(), git(lane, "rev-parse", "--abbrev-ref", "HEAD").trim(), git(lane, "status", "--porcelain")], [candidate, "HEAD", ""]);
-  assert.deepEqual([odd.ok, odd.error], [false, "the candidate is a commit's full hash, not HEAD~1"]);
-});
-
-test("lane-land with keep lands the story and keeps its worktree and branch for its test author; tests-prepare brings that worktree to the tip of deliver/<slug>, on story/<key> and clean; lane-land with tests lands the author's commits on the story that is done: their files join the story's, nothing else of it is written, the worktree and the branch go, and the report lists the tests apart, with the time their writing took", (t) => {
-  const dirs = scratch(t, [story("US-1", { status: "reviewed", criteria: [{ text: "The badge is red", human_check: false }] })]);
-  const { run, lane } = start(dirs);
-  const wt = storyWork(dirs, run, "US-1");
-  step(dirs, run, "claim", { key: "US-1", stage: "testing" });
-  const first = step(dirs, run, "lane-prepare", { key: "US-1" });
-
-  const kept = step(dirs, run, "lane-land", { key: "US-1", base: first.base, keep: true });
-
-  assert.deepEqual(pick(kept), { ok: true, key: "US-1", landed: true, base: first.base, final: first.candidate, files: 1, removed: false });
-  assert.deepEqual([dirs.story("US-1").status, existsSync(wt), git(dirs.repo, "rev-parse", "refs/heads/story/US-1").trim()], ["done", true, first.candidate]);
-
-  // The tip moves on, and the worktree was left on another commit, with an edit.
-  const moved = landOn(dirs, "deliver/board", "other.rs");
-  git(wt, "checkout", "-q", "--detach");
-  writeFileSync(join(wt, "left.txt"), "left behind\n");
-  const prepared = step(dirs, run, "tests-prepare", { key: "US-1" });
-
-  assert.deepEqual(pick(prepared), { ok: true, key: "US-1", path: wt, branch: "story/US-1", tip: moved });
-  assert.deepEqual([git(wt, "rev-parse", "HEAD").trim(), git(wt, "rev-parse", "--abbrev-ref", "HEAD").trim(), git(wt, "status", "--porcelain")], [moved, "story/US-1", ""]);
-
-  const test = commit(wt, "badge.test");
-  const second = step(dirs, run, "lane-prepare", { key: "US-1" });
-  const before = dirs.writes().length;
-  const landed = step(dirs, run, "lane-land", { key: "US-1", base: second.base, tests: true });
-
-  assert.deepEqual([second.base, second.candidate], [moved, test]);
-  assert.deepEqual(pick(landed), { ok: true, key: "US-1", landed: true, base: moved, final: test, files: 1, removed: true });
-  assert.deepEqual([sha(dirs, "refs/heads/deliver/board"), git(lane, "rev-parse", "HEAD").trim()], [test, test]);
-  assert.deepEqual(dirs.writes().slice(before), ["files US-1"]);
-  assert.deepEqual([dirs.story("US-1").status, dirs.story("US-1").files_changed], ["done", ["badge.rs", "badge.test"]]);
-  assert.deepEqual([existsSync(wt), git(dirs.repo, "branch", "--list", "story/US-1")], [false, ""]);
-  assert.deepEqual(JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8")).landed, [{ key: "US-1", base: first.base, final: first.candidate }, { key: "US-1", base: moved, final: test, tests: true }]);
-
-  const report = readFileSync(step(dirs, run, "finish", { report: { outcomes: [{ key: "US-1", outcome: "done" }], council: { settled: 0, majority: 0, asked: 0 } } }).report, "utf8");
-  assert.ok(report.includes("\n- US-1 Story US-1: ") && report.includes("\n- US-1 Story US-1, its tests: "), report);
-  assert.ok(report.includes("\n| Story | Total | implementing | review | testing | test writing | rebase |"), report);
-  assert.match(report, /\n\| US-1 \| [^|]+ \| - \| - \| [^|-][^|]* \| [^|-][^|]* \| [^|]+ \(2\) \|/);
-});
-
-test("tests-prepare refuses a worktree whose story/<key> holds a commit that is not on deliver/<slug>, which it would lose, and one that is not the story's worktree: nothing is reset", (t) => {
-  const dirs = scratch(t, [story("US-1", { status: "reviewed" }), story("US-2")]);
-  const { run } = start(dirs);
-  const wt = storyWork(dirs, run, "US-1");
-  step(dirs, run, "claim", { key: "US-1", stage: "testing" });
-  const { base } = step(dirs, run, "lane-prepare", { key: "US-1" });
-  step(dirs, run, "lane-land", { key: "US-1", base, keep: true });
-  const unlanded = commit(wt, "late.rs");
-
-  const body = step(dirs, run, "tests-prepare", { key: "US-1" });
-  const none = step(dirs, run, "tests-prepare", { key: "US-2" });
-
-  assert.deepEqual(pick(body), { ok: false, error: "story/US-1 holds commits that are not on deliver/board, so it is not brought to its tip", retry: false });
-  assert.equal(git(wt, "rev-parse", "HEAD").trim(), unlanded);
-  assert.deepEqual([none.ok, none.retry], [false, false]);
-  assert.match(none.error, /app-stories\/US-2 is not the worktree of US-2 on story\/US-2, which its landing kept for the test author$/);
-});
-
-test("tests-drop removes the worktree of a landed story whatever it has checked out, with what its test author left in it, and the branch; a folder in its place that is not that worktree stays, and it says so", (t) => {
-  const dirs = scratch(t, [story("US-1", { status: "reviewed" }), story("US-2")]);
-  const { run } = start(dirs);
-  const wt = storyWork(dirs, run, "US-1");
-  step(dirs, run, "claim", { key: "US-1", stage: "testing" });
-  const { base } = step(dirs, run, "lane-prepare", { key: "US-1" });
-  step(dirs, run, "lane-land", { key: "US-1", base, keep: true });
-  commit(wt, "badge.test");
-  git(wt, "checkout", "-q", "--detach");
-  writeFileSync(join(wt, "mutant.rs"), "left behind\n");
-  const tip = sha(dirs, "refs/heads/deliver/board");
-  const other = join(dirs.root, "app-stories", "US-2");
-  mkdirSync(other, { recursive: true });
-  writeFileSync(join(other, "notes.txt"), "not a worktree\n");
-
-  const body = step(dirs, run, "tests-drop", { key: "US-1" });
-  const kept = step(dirs, run, "tests-drop", { key: "US-2" });
-
-  assert.deepEqual(pick(body), { ok: true, key: "US-1", removed: true });
-  assert.deepEqual([existsSync(wt), git(dirs.repo, "branch", "--list", "story/US-1"), sha(dirs, "refs/heads/deliver/board"), dirs.story("US-1").status], [false, "", tip, "done"]);
-  assert.doesNotMatch(git(dirs.repo, "worktree", "list", "--porcelain"), /US-1/);
-  assert.deepEqual([pick(kept), existsSync(join(other, "notes.txt"))], [{ ok: true, key: "US-2", removed: false }, true]);
-});
-
-test("lane-prepare with clean throws away what is uncommitted in the story's worktree before it looks, and says what, so that a test author's leftovers cost its commits nothing; without clean they are dirty", (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const { run, lane } = start(dirs);
-  const wt = storyWork(dirs, run, "US-1");
-  const head = git(wt, "rev-parse", "HEAD").trim();
-  writeFileSync(join(wt, "badge.rs"), "a mutant\n");
-  writeFileSync(join(wt, "report.xml"), "left behind\n");
-
-  const dirty = step(dirs, run, "lane-prepare", { key: "US-1" });
-  const ready = step(dirs, run, "lane-prepare", { key: "US-1", clean: true });
-
-  assert.deepEqual([dirty.outcome, dirty.count], ["dirty", 2]);
-  assert.deepEqual(pick(ready), { ok: true, key: "US-1", outcome: "ready", base: sha(dirs, "refs/heads/deliver/board"), candidate: head, cleaned: { discarded: ["badge.rs", "report.xml"], count: 2 } });
-  assert.deepEqual([git(wt, "status", "--porcelain"), git(lane, "rev-parse", "HEAD").trim()], ["", head]);
-});
-
-test("start removes the worktree and the branch a stopped run left of a story that is done, kept for a test author that never finished, and logs it; a story that is not done keeps its worktree", (t) => {
-  const dirs = scratch(t, [story("US-1", { status: "reviewed" }), story("US-2")]);
+test("a round in the delivery folder: a task is opened, committed, found ready and landed; the next is opened on what landed, committed and shelved; a later run opens it again, finds its commit back, and lands it", (t) => {
+  const dirs = scratch(t, [story("US-1"), story("US-2")]);
   const first = start(dirs);
-  const wt = storyWork(dirs, first.run, "US-1");
-  const other = storyWork(dirs, first.run, "US-2", "count.rs");
-  step(dirs, first.run, "claim", { key: "US-1", stage: "testing" });
-  const { base } = step(dirs, first.run, "lane-prepare", { key: "US-1" });
-  step(dirs, first.run, "lane-land", { key: "US-1", base, keep: true });
-  commit(wt, "badge.test");
-  writeFileSync(join(wt, "half.test"), "half written\n");
-  const tip = sha(dirs, "refs/heads/deliver/board");
+  const one = taskWork(dirs, first.run, "US-1", "badge.rs");
+  const ready = step(dirs, first.run, "task-ready", { key: "US-1" });
+  const landed = step(dirs, first.run, "task-land", { key: "US-1", head: ready.head });
+  const two = taskWork(dirs, first.run, "US-2", "label.rs");
+  const shelved = step(dirs, first.run, "task-shelve", { key: "US-2" });
 
-  const next = start(dirs, { op: "start-2", force: true });
+  const later = start(dirs, { op: "start-2", force: true });
+  const opened = step(dirs, later.run, "task-open", { key: "US-2" });
+  const again = step(dirs, later.run, "task-ready", { key: "US-2" });
+  const done = step(dirs, later.run, "task-land", { key: "US-2", head: again.head });
 
-  assert.equal(next.ok, true);
-  assert.ok(next.log.includes("Removed the worktree of US-1, which is done: a run that stopped left it for its test author, and its regression tests were not written"), next.log.join("\n"));
-  assert.deepEqual([existsSync(wt), existsSync(other), git(dirs.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/story/").trim()], [false, true, "story/US-2"]);
-  assert.deepEqual([sha(dirs, "refs/heads/deliver/board"), dirs.story("US-1").status], [tip, "done"]);
+  assert.deepEqual([one.base, ready.outcome, ready.head], [first.tip, "ready", one.head]);
+  assert.deepEqual(pick(landed), { ok: true, landed: true, base: first.tip, final: one.head });
+  assert.deepEqual([two.base, pick(shelved)], [one.head, { ok: true, shelved: 1, discarded: [], count: 0 }]);
+  assert.deepEqual([later.ok, later.tip], [true, one.head]);
+  assert.deepEqual(pick(opened), { ok: true, dir: one.dir, base: one.head, restored: true });
+  assert.deepEqual([again.outcome, again.head], ["ready", two.head]);
+  assert.deepEqual(pick(done), { ok: true, landed: true, base: one.head, final: two.head });
+  assert.deepEqual([sha(dirs, landedRef), where(one.dir), dirs.story("US-1").status, dirs.story("US-2").status], [two.head, [two.head, "deliver/board", ""], "done", "done"]);
+  assert.deepEqual([git(dirs.repo, "branch", "--list", "story/*"), git(dirs.repo, "for-each-ref", "refs/omni/base")], ["", ""]);
+});
+
+test("tests-land lands the commits the track's test author made in the delivery worktree, on deliver/<slug> after the landed commit: refs/omni/landed/<slug> and refs/omni/tests/<slug> move to its HEAD, run.json gets the landing as the track's tests, and no task is written on the board; tests-due then finds the track's tests up to date there", (t) => {
+  const dirs = scratch(t, [story("US-1", { status: "done" })]);
+  const { run } = start(dirs);
+  const base = landOn(dirs, "deliver/board", "badge.rs");
+  const tested = commit(work(dirs), "badge.test");
+  const before = step(dirs, run, "tests-due");
+
+  const body = step(dirs, run, "tests-land", {});
+  const due = step(dirs, run, "tests-due");
+
+  assert.deepEqual([before.due, before.tip], [true, base]);
+  assert.deepEqual(pick(body), { ok: true, landed: true, base, final: tested, files: 1 });
+  assert.deepEqual([sha(dirs, landedRef), sha(dirs, "refs/omni/tests/board"), where(work(dirs))], [tested, tested, [tested, "deliver/board", ""]]);
+  assert.deepEqual(JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8")).landed, [{ key: "track-tests", base, final: tested, tests: true }]);
+  assert.deepEqual(dirs.writes(), []);
+  assert.deepEqual([due.due, due.tip, due.why], [false, tested, `the track's tests are up to date at ${tested.slice(0, 7)}`]);
+});
+
+test("tests-land with no commit since the landed commit lands nothing, and puts refs/omni/tests/<slug> there: the track's tests are up to date", (t) => {
+  const dirs = scratch(t, [story("US-1", { status: "done" })]);
+  const { run } = start(dirs);
+  const base = landOn(dirs, "deliver/board", "badge.rs");
+
+  const body = step(dirs, run, "tests-land", {});
+
+  assert.deepEqual(pick(body), { ok: true, landed: false, nothing: true, base });
+  assert.deepEqual([sha(dirs, landedRef), sha(dirs, "refs/omni/tests/board"), JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8")).landed], [base, base, []]);
+});
+
+test("tests-land refuses, and lands nothing, in a delivery worktree with a task open, whose commits would land with the tests, with uncommitted changes, with something else than deliver/<slug> checked out, or with a HEAD that does not descend from the landed commit", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run } = start(dirs);
+  const base = landOn(dirs, "deliver/board", "badge.rs");
+  const dir = work(dirs);
+  taskWork(dirs, run, "US-1", "label.rs");
+  const open = step(dirs, run, "tests-land", {});
+  step(dirs, run, "task-shelve", { key: "US-1" });
+  const tested = commit(dir, "badge.test");
+  writeFileSync(join(dir, "stray.txt"), "untracked\n");
+  const dirty = step(dirs, run, "tests-land", {});
+  rmSync(join(dir, "stray.txt"));
+  git(dir, "checkout", "-q", "--detach");
+  const detached = step(dirs, run, "tests-land", {});
+  git(dir, "checkout", "-q", "deliver/board");
+  git(dir, "reset", "-q", "--hard", `${base}^`);
+  const rewound = step(dirs, run, "tests-land", {});
+
+  assert.deepEqual([open, dirty, detached, rewound].map((b) => [b.ok, b.landed, b.reason]), [
+    [true, false, "the task US-1 is open in the delivery worktree"],
+    [true, false, "the delivery worktree has uncommitted changes in 1 file (stray.txt)"],
+    [true, false, `the delivery worktree has a detached HEAD at ${tested.slice(0, 7)} checked out, not deliver/board`],
+    [true, false, `the delivery worktree's HEAD ${sha(dirs, `${base}^`).slice(0, 7)} does not descend from ${base.slice(0, 7)}, the landed commit of deliver/board`],
+  ]);
+  assert.deepEqual([sha(dirs, landedRef), git(dirs.repo, "for-each-ref", "refs/omni/tests")], [base, ""]);
+});
+
+test("a tests-land cut off after it moved the landed ref is carried on by its repeat, which finds the ref at the folder's HEAD already and answers with the base its marker kept", async (t) => {
+  const dirs = scratch(t, [story("US-1", { status: "done" })]);
+  const { run } = start(dirs);
+  const base = landOn(dirs, "deliver/board", "badge.rs");
+  const tested = commit(work(dirs), "badge.test");
+  const hold = join(dirs.root, "hold.mjs");
+  writeFileSync(hold, HOLD_HOOK);
+  const held = join(dirs.root, "held");
+  const obj = { opId: "tests-cut" };
+
+  await cutOff(t, dirs, run, "tests-land", obj, () => existsSync(held), { NODE_OPTIONS: `--import=${pathToFileURL(hold).href}`, HOLD_AFTER: runFile(dirs, run, "run.json"), HELD: held });
+  const marker = appliedOf(dirs, run, "tests-land")["tests-cut"];
+  const moved = sha(dirs, landedRef);
+  const again = step(dirs, run, "tests-land", obj);
+
+  assert.deepEqual([marker.pending, marker.base, moved], [true, base, tested]);
+  assert.deepEqual(pick(again), { ok: true, landed: true, base, final: tested, files: 1 });
+  assert.deepEqual([sha(dirs, "refs/omni/tests/board"), JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8")).landed], [tested, [{ key: "track-tests", base, final: tested, tests: true }]]);
 });
 
 // ---- finish -----------------------------------------------------------------------------
 
-test("finish stops the run's jobs that still run, posts the report on the run's thread from a body file, with the blocked stories and their threads from the board, keeps it as report.md, and gives the lock up", async (t) => {
+test("finish posts the report on the run's thread from a body file, with the blocked stories and their threads from the board, keeps it as report.md, and gives the lock up", (t) => {
   const dirs = scratch(t, [
     story("US-1", { status: "reviewed", criteria: [{ text: "The badge is red", human_check: false }, { text: "It looks right", human_check: true }] }),
     story("US-2", { blocked: true, links: [{ doc_id: "doc-spec", node_id: "n1", label: "spec" }, questionLink("th-1")] }),
     story("US-3", { blocked: true }),
     story("US-4", { status: "cancelled", blocked: true, links: [questionLink("th-2")] }),
   ], [thread("th-1", "US-2: Which red?")]);
-  const { run, lane, thread: runThread } = start(dirs);
-  const wt = storyWork(dirs, run, "US-1");
-  const feat = git(wt, "rev-parse", "HEAD").trim().slice(0, 7);
+  const { run, thread: runThread } = start(dirs);
+  const { dir, head: built } = taskWork(dirs, run, "US-1");
+  const feat = built.slice(0, 7);
   step(dirs, run, "claim", { key: "US-1", stage: "testing" });
-  const { base } = step(dirs, run, "lane-prepare", { key: "US-1" });
-  const fast = step(dirs, run, "job-start", { name: "fast", key: "US-1", cmd: "true", cwd: lane });
-  step(dirs, run, "job-wait", { id: fast.id, maxSeconds: 30 });
-  const tests = commit(lane, "badge.test").slice(0, 7);
-  step(dirs, run, "lane-land", { key: "US-1", base });
-  const stack = step(dirs, run, "job-start", { name: "stack", key: "US-1", cmd: "sleep 30", cwd: lane });
-  const { pgid } = jobOf(dirs, run, stack.id);
+  const head = commit(dir, "badge.test");
+  const tests = head.slice(0, 7);
+  step(dirs, run, "task-land", { key: "US-1", head });
   const report = {
     outcomes: [{ key: "US-1", outcome: "done" }, { key: "US-2", outcome: "blocked", detail: "a question for the human" }],
     council: { settled: 2, majority: 1, asked: 1 },
     journeys: ["healthy: the badge flow works"],
-    notes: ["The lane stopped once: the stack did not start."],
+    notes: ["Testing stopped once: the stack did not start."],
   };
 
   const body = step(dirs, run, "finish", { report });
 
-  assert.deepEqual(pick(body), { ok: true, thread: runThread, posted: true, report: runFile(dirs, run, "report.md"), stopped: [stack.id], pr: null, pushed: false, why: "the checkout has no remote" });
-  assert.ok(await eventually(() => gone(-pgid)), "the running job was stopped");
+  assert.deepEqual(pick(body), { ok: true, thread: runThread, posted: true, report: runFile(dirs, run, "report.md"), pr: null, pushed: false, why: "the checkout has no remote" });
   assert.equal(existsSync(dirs.lock), false);
   const posts = dirs.state().threads.find((th) => th.id === runThread).posts;
   const text = readFileSync(body.report, "utf8");
@@ -3254,7 +3259,7 @@ test("finish stops the run's jobs that still run, posts the report on the run's 
   assert.equal(top, `# board: build report of ${run}
 No pull request: the checkout has no remote. The work is on the branch deliver/board.
 
-The lane stopped once: the stack did not start.
+Testing stopped once: the stack did not start.
 
 ## Built
 - US-1 Story US-1: ${feat} feat: badge.rs; ${tests} feat: badge.test
@@ -3288,7 +3293,7 @@ Answer on the track's Behaviour screen; the next build takes these tasks up.
 
 `);
   const time = String.raw`(?:<1s|\d+s)`;
-  assert.match(timings, new RegExp(String.raw`^The run took ${time}\.\n\n\| Story \| Total \| implementing \| review \| testing \| rebase \| fast \| stack \|\n\|---\|---\|---\|---\|---\|---\|---\|---\|\n\| US-1 \| ${time} \| - \| - \| ${time} \| ${time} \| ${time} \| ${time} \|\n\nA time with \(n\) after it adds up n of them: claims of the stage, rebases, or runs of the job\.\n$`));
+  assert.match(timings, new RegExp(String.raw`^The run took ${time}\.\n\n\| Story \| Total \| implementing \| review \| testing \|\n\|---\|---\|---\|---\|---\|\n\| US-1 \| ${time} \| - \| - \| ${time} \|\n\nA time with \(n\) after it adds up n claims of the stage\.\n$`));
 });
 
 const noReport = { outcomes: [], council: { settled: 0, asked: 0 } };
@@ -3315,6 +3320,7 @@ test("the report lists each task once: waiting on an open question with its node
     { stage: "review", text: "[attempt 2] Still blue", files: [], resolved: false },
     { stage: "testing", text: `[attempt 3] ${"x".repeat(400)}`, files: [], resolved: false },
     { stage: "testing", text: "[attempt 3] The badge\n\nis blue", files: [], resolved: false },
+    { stage: "testing", text: "[attempt 3] The check `pnpm test` failed: FAIL a.test.ts\nDATABASE_URL=postgres://u:hunter2@db/app", files: [], resolved: false },
   ];
   const dirs = scratch(t, [
     story("US-1", { blocked: true, decisions: [asked("Which red?", "q-1"), asked("How big?", "q-2"), asked("Done?", "q-3")] }),
@@ -3333,6 +3339,7 @@ test("the report lists each task once: waiting on an open question with its node
   });
   const { run } = start(dirs);
   const report = {
+    tries: 3,
     outcomes: [{ key: "US-5", outcome: "failed", detail: "\nthe courier returned nothing\nsecond line" }, { key: "US-4", outcome: "parked", detail: "failed 3 tries" }],
     council: { settled: 0, majority: 0, asked: 0 },
     uncompared: [{ key: "US-11", boards: ["b1", "b2"], reason: "The page did not open" }, { key: "US-12", boards: ["b3"], reason: "y".repeat(400) }],
@@ -3352,6 +3359,7 @@ test("the report lists each task once: waiting on an open question with its node
     "- US-4 Story US-4: parked after 3 tries",
     `  - ${"x".repeat(299)}…`,
     "  - The badge is blue",
+    "  - The check `pnpm test` failed",
     "- US-5 Story US-5: failed: the courier returned nothing",
   ].join("\n"));
   assert.equal(sectionOf(text, "Waiting for another task"), "- US-6 Story US-6: waits for US-7, US-4\n- US-7 Story US-7: waits for US-4");
@@ -3389,7 +3397,7 @@ test("a finish whose post failed keeps the report as report.md, gives the lock u
 
   assert.deepEqual([failed.ok, failed.posted, failed.retry, failed.report, lockAfter], [false, false, true, runFile(dirs, run, "report.md"), false]);
   assert.match(failed.error, /^the report could not be posted: /);
-  assert.deepEqual(pick(again), { ok: true, thread: runThread, posted: true, report: failed.report, stopped: [], pr: null, pushed: false, why: "the checkout has no remote" });
+  assert.deepEqual(pick(again), { ok: true, thread: runThread, posted: true, report: failed.report, pr: null, pushed: false, why: "the checkout has no remote" });
   assert.deepEqual(dirs.state().threads.find((th) => th.id === runThread).posts.map((p) => [p.summary, p.body]), [[`Report of ${run}`, readFileSync(failed.report, "utf8")]]);
   assert.equal(existsSync(dirs.lock), false);
 });
@@ -3408,16 +3416,10 @@ test("a finish cut off right after its post finds the report on the Run thread, 
   assert.equal(existsSync(dirs.lock), false);
 });
 
-test("the report's timings sort the job columns by name, show a time under a second as <1s, say what a count means, open no stage for a claim the board refused, and time the rebase apart from the lane's checkout", (t) => {
+test("the report's timings have a column per stage and none for anything else, say what a count means, and open no stage for a claim the board refused", (t) => {
   const dirs = scratch(t, [story("US-1", { status: "reviewed" }), story("US-2")]);
-  const { run, lane } = start(dirs);
-  storyWork(dirs, run, "US-1");
+  const { run } = start(dirs);
   step(dirs, run, "claim", { key: "US-1", stage: "testing" });
-  // The lane's checkout takes 2 s, and the rebase none of it.
-  hook(dirs, "post-checkout", '[ -d "$(git rev-parse --git-path rebase-merge)" ] || sleep 2');
-  step(dirs, run, "lane-prepare", { key: "US-1" });
-  // Their ids sort the other way: US-1-zeta-1 before US-2-alpha-1.
-  for (const [key, name] of [["US-1", "zeta"], ["US-2", "alpha"]]) step(dirs, run, "job-wait", { id: step(dirs, run, "job-start", { name, key, cmd: "true", cwd: lane }).id, maxSeconds: 30 });
   const refused = step(dirs, run, "claim", { key: "US-1", stage: "review" });
 
   const body = step(dirs, run, "finish", { report: noReport });
@@ -3425,7 +3427,23 @@ test("the report's timings sort the job columns by name, show a time under a sec
   assert.equal(refused.ok, false);
   const timings = readFileSync(body.report, "utf8").split("## Timings\n")[1];
   const time = String.raw`(?:<1s|\d+s)`;
-  assert.match(timings, new RegExp(String.raw`^The run took ${time}\.\n\n\| Story \| Total \| implementing \| review \| testing \| rebase \| alpha \| zeta \|\n\|---\|---\|---\|---\|---\|---\|---\|---\|\n\| US-1 \| ${time} \| - \| - \| [1-9]\d*s \| <1s \| - \| <1s \|\n\| US-2 \| ${time} \| - \| - \| - \| - \| <1s \| - \|\n\nA time with \(n\) after it adds up n of them: claims of the stage, rebases, or runs of the job\.\n$`), timings);
+  assert.match(timings, new RegExp(String.raw`^The run took ${time}\.\n\n\| Story \| Total \| implementing \| review \| testing \|\n\|---\|---\|---\|---\|---\|\n\| US-1 \| ${time} \| - \| - \| ${time} \|\n\nA time with \(n\) after it adds up n claims of the stage\.\n$`), timings);
+});
+
+test("the report's timings count a rework as the start of implementing: the time a task's next try takes is under implementing, not under the stage that sent it back", async (t) => {
+  const dirs = scratch(t, [story("US-1", { status: "implemented" })]);
+  const { run } = start(dirs);
+  step(dirs, run, "claim", { key: "US-1", stage: "review" });
+  step(dirs, run, "finding", { key: "US-1", stage: "review", findings: [{ text: "The badge is blue", files: [] }] });
+  step(dirs, run, "rework", { key: "US-1" });
+  // The implementer of the second try takes 3 s.
+  await pause(3000);
+  step(dirs, run, "context", { key: "US-1" });
+
+  const body = step(dirs, run, "finish", { report: noReport });
+
+  const timings = readFileSync(body.report, "utf8").split("## Timings\n")[1];
+  assert.match(timings, /\n\| US-1 \| \d+s \| (?:[3-9]|\d\d)s \| (?:<1s|[12]s) \| - \|\n/, timings);
 });
 
 // ---- the pull request -------------------------------------------------------------------
@@ -3472,6 +3490,32 @@ test("finish pushes deliver/<slug> to the remote of the base branch and opens on
   assert.deepEqual(gh.calls().map((argv) => argv.slice(0, -1)), [["pr", "list", "--head", "deliver/board", "--state", "open", "--json"], ["pr", "create", "--base", "main", "--head", "deliver/board", "--title", "board", "--body-file"]]);
   assert.equal(dirs.state().threads.find((th) => th.id === runThread).posts[0].body, text);
   assert.equal(existsSync(dirs.lock), false);
+});
+
+test("finish pushes the landed commit as deliver/<slug>, not the branch's tip: the commits of a task that is open in the delivery worktree stay here, and so do those of a shelved task, on story/<key>, which is not pushed; with nothing landed that the base lacks, nothing is pushed", (t) => {
+  const dirs = scratch(t, [story("US-1"), story("US-2")]);
+  const remote = withRemote(dirs);
+  withGh(dirs);
+  const { run } = start(dirs);
+  const landed = landOn(dirs, "deliver/board", "badge.rs");
+  taskWork(dirs, run, "US-1", "shelved.rs");
+  step(dirs, run, "task-shelve", { key: "US-1" });
+  const open = taskWork(dirs, run, "US-2", "unfinished.rs");
+
+  const body = step(dirs, run, "finish", { report: noReport });
+
+  assert.deepEqual([body.pushed, body.why], [true, null]);
+  assert.deepEqual([remote.at("refs/heads/deliver/board"), sha(dirs, "refs/heads/deliver/board"), remote.at("refs/heads/story/US-1")], [landed, open.head, ""]);
+
+  const bare = scratch(t, [story("US-1")]);
+  withRemote(bare);
+  withGh(bare);
+  const second = start(bare);
+  taskWork(bare, second.run, "US-1", "unfinished.rs");
+
+  const none = step(bare, second.run, "finish", { report: noReport });
+
+  assert.deepEqual([none.pushed, none.pr, none.why], [false, null, "deliver/board holds nothing that main lacks"]);
 });
 
 test("finish pushes nothing and opens no pull request, and the report's second line says why and names the branch, with the first reason that holds: no branch checked out, no remote, the base not on the remote, no gh, gh that cannot list pull requests, a branch with nothing the base lacks; a setup run that never opened the repository says the track has no branch yet", (t) => {
@@ -3575,7 +3619,7 @@ function divergedBranch(dirs) {
 }
 const mergedPr = (oid) => ({ number: 2, url: "https://example.com/pr/2", head: "deliver/board", base: "main", state: "merged", title: "board", headRefOid: oid, body: "" });
 
-test("repo-open starts deliver/<slug> again at HEAD, by a compare-and-swap from its tip, when they have diverged and gh lists a merged pull request whose head was that tip: it logs so, and .omni/restarted-<slug> keeps the old tip; start does the same, and a later restart keeps the oldest tip there", (t) => {
+test("repo-open starts deliver/<slug> again at HEAD, by a reset in the delivery worktree, with the landed ref, when what has landed and HEAD have diverged and gh lists a merged pull request whose head was the landed commit: it logs so, and .omni/restarted-<slug> keeps the old tip; start does the same, and a later restart keeps the oldest tip there", (t) => {
   const dirs = scratch(t, [setupStory("US-1"), story("US-2")]);
   withRemote(dirs);
   const { run } = start(dirs);
@@ -3585,7 +3629,7 @@ test("repo-open starts deliver/<slug> again at HEAD, by a compare-and-swap from 
 
   const body = step(dirs, run, "repo-open", {});
 
-  assert.deepEqual([body.ok, body.tip, sha(dirs, "refs/heads/deliver/board")], [true, head, head]);
+  assert.deepEqual([body.ok, body.tip, sha(dirs, "refs/heads/deliver/board"), sha(dirs, landedRef), where(work(dirs))], [true, head, head, head, [head, "deliver/board", ""]]);
   assert.ok(body.log.includes(`deliver/board starts again at ${head.slice(0, 7)}: its pull request was merged`), body.log.join("\n"));
   const restartedFile = (d) => join(d.repo, ".omni", "restarted-board");
   assert.equal(readFileSync(restartedFile(dirs), "utf8").trim(), old);
@@ -3599,6 +3643,7 @@ test("repo-open starts deliver/<slug> again at HEAD, by a compare-and-swap from 
   const started = start(normal);
 
   assert.deepEqual([started.ok, started.tip, started.restarted], [true, branch.head, undefined]);
+  assert.deepEqual([where(work(normal)), sha(normal, "refs/heads/deliver/board"), sha(normal, landedRef)], [[branch.head, "deliver/board", ""], branch.head, branch.head]);
   assert.ok(started.log.includes(`deliver/board starts again at ${branch.head.slice(0, 7)}: its pull request was merged`), started.log.join("\n"));
   assert.equal(readFileSync(restartedFile(normal), "utf8").trim(), branch.old);
   step(normal, started.run, "finish", { report: noReport });
@@ -3664,7 +3709,7 @@ test("after a restart finish pushes with a lease on the merged tip: a remote bra
       assert.deepEqual([remote.at("refs/heads/deliver/board"), body.pr, gh.read().prs.filter((pr) => pr.state === "open").length], [tip, { url: "https://example.com/pr/3", created: true }, 1], what);
     } else {
       assert.deepEqual([remote.at("refs/heads/deliver/board"), body.pr], [before, null], what);
-      assert.equal(body.why, "! [rejected] deliver/board -> deliver/board (stale info)", what);
+      assert.equal(body.why, "! [rejected] refs/omni/landed/board -> deliver/board (stale info)", what);
     }
   }
 });
@@ -3722,19 +3767,18 @@ test("a restart's lease outlives the run that made it: run 1 starts deliver/<slu
   assert.equal(existsSync(join(dirs.repo, ".omni", "restarted-board")), false);
 });
 
-test("a task branch cut from deliver/<slug> before its pull request was squash-merged lands after the restart, also runs later: lane-prepare moves only the task's own commits onto the new tip", (t) => {
+test("a task shelved before the pull request of deliver/<slug> was squash-merged comes back after the restart, also runs later: task-open brings only the task's own commits onto the new tip, from the base its shelving kept", (t) => {
   const dirs = scratch(t, [story("US-1"), story("US-2")]);
   const remote = withRemote(dirs);
   const { run } = start(dirs);
-  // US-1 landed in two commits; US-2 was cut after them and has work of its own.
+  // US-1 landed in two commits; US-2 was built after them, has work of its own, and was shelved.
   landOn(dirs, "deliver/board", "badge.rs");
-  const edit = join(dirs.root, "land-edit");
-  git(dirs.repo, "worktree", "add", "-q", edit, "deliver/board");
-  writeFileSync(join(edit, "badge.rs"), "badge.rs, counted\n");
-  git(edit, "commit", "-q", "-am", "feat: count badges");
-  git(dirs.repo, "worktree", "remove", edit);
+  writeFileSync(join(work(dirs), "badge.rs"), "badge.rs, counted\n");
+  git(work(dirs), "commit", "-q", "-am", "feat: count badges");
+  git(dirs.repo, "update-ref", landedRef, "refs/heads/deliver/board");
   const old = sha(dirs, "refs/heads/deliver/board");
-  const wt = storyWork(dirs, run, "US-2", "count.rs");
+  taskWork(dirs, run, "US-2", "count.rs");
+  step(dirs, run, "task-shelve", { key: "US-2" });
   step(dirs, run, "finish", { report: noReport });
   // The pull request is merged by squash: one commit on main with US-1's end result.
   writeFileSync(join(dirs.repo, "badge.rs"), "badge.rs, counted\n");
@@ -3749,10 +3793,10 @@ test("a task branch cut from deliver/<slug> before its pull request was squash-m
   assert.equal(remote.at("refs/heads/deliver/board"), pushed);
   const third = start(dirs, { op: "start-3" });
 
-  const body = step(dirs, third.run, "lane-prepare", { key: "US-2" });
+  const body = step(dirs, third.run, "task-open", { key: "US-2" });
 
-  assert.deepEqual(pick(body), { ok: true, key: "US-2", outcome: "ready", base: pushed, candidate: sha(dirs, "refs/heads/story/US-2") });
-  assert.deepEqual(git(wt, "log", "--format=%s", `${pushed}..HEAD`).trim().split("\n"), ["feat: count.rs"]);
+  assert.deepEqual(pick(body), { ok: true, dir: work(dirs), base: pushed, restored: true });
+  assert.deepEqual(subjects(work(dirs), `${pushed}..HEAD`), ["feat: count.rs"]);
 });
 
 test("a pull request's body longer than 60,000 characters goes without its Timings; still longer, it is cut so that it and a last line naming the Run thread are 60,000 characters at most, and that line comes only when text was cut", () => {
@@ -3772,7 +3816,7 @@ test("a pull request's body longer than 60,000 characters goes without its Timin
 
 // ---- the size of what a courier carries back ----------------------------------------------
 
-test("no output the script reads passes 2,000 characters, however long a story's text, criteria, decisions and findings, a thread's answer or a job's log: a courier copies every byte back", (t) => {
+test("no output the script reads passes 2,000 characters, however long a story's text, criteria, decisions and findings or a thread's answer: a courier copies every byte back", (t) => {
   const huge = (label, n) => `${label}: ${'a "quoted" line\\ with a backslash, and a new one\n'.repeat(n)}`;
   const many = (n, make) => Array.from({ length: n }, (_, i) => make(i));
   const files = many(30, (j) => `src/a-rather-long-folder-name/and-a-longer-file-name-${j}.rs`);
@@ -3805,9 +3849,8 @@ test("no output the script reads passes 2,000 characters, however long a story's
     return body;
   };
   const go = (name, fields = {}) => sized(stepArgv(dirs, run, name, { opId: `${name}-${++ops}`, ...fields }));
-  const { run, lane } = sized(startArgv());
+  const { run, dir } = sized(startArgv());
 
-  go("checks-set", { checks: { seed: "./seed", lint: "./lint" } });
   go("unblock-pass");
   go("clarity-pending");
   for (const key of ["US-1", "US-2", "US-3"]) go("context", { key });
@@ -3815,33 +3858,36 @@ test("no output the script reads passes 2,000 characters, however long a story's
   go("clarity-record", { key: "US-1" });
   go("list");
   go("claim", { key: "US-1", stage: "implementing" });
-  const wt = go("worktree", { key: "US-1" }).path;
-  commit(wt, "badge.rs");
+  go("task-open", { key: "US-1" });
+  commit(dir, "badge.rs");
+  go("task-ready", { key: "US-1" });
   go("files", { key: "US-1" });
   go("move", { key: "US-1", to: "implemented" });
   go("claim", { key: "US-1", stage: "review" });
   go("move", { key: "US-1", to: "reviewed" });
   go("claim", { key: "US-1", stage: "testing" });
-  const { base, candidate } = go("lane-prepare", { key: "US-1" });
-  const { id } = go("job-start", { name: "fast", key: "US-1", cmd: `i=0; while [ $i -lt 2000 ]; do echo "error \\"$i\\" at C:\\\\path\\\\to\\\\file.rs, line $i"; i=$((i+1)); done; exit 1`, cwd: lane });
-  go("job-wait", { id, maxSeconds: 30 });
-  go("job-kill", { id });
-  go("lane-clean");
-  go("lane-base");
-  go("lane-reset");
-  go("lane-candidate", { candidate });
-  go("lane-land", { key: "US-1", base });
+  const { head } = go("task-ready", { key: "US-1" });
+  // A verifier that left more than 20 files behind, as a report folder does.
+  for (let i = 0; i < 30; i++) writeFileSync(join(dir, `a-rather-long-name-of-a-report-file-that-a-check-left-${i}.txt`), "left\n");
+  go("work-clean", { to: head });
+  go("work-back");
+  go("task-land", { key: "US-1", head });
+  go("tests-due");
+  go("tests-land");
   go("claim", { key: "US-2", stage: "review" });
-  go("finding", { key: "US-2", stage: "testing", findings: [{ text: huge("a check failed", 100), files, job: id }, { text: huge("a defect", 100), files }], counts: true });
+  go("finding", { key: "US-2", stage: "testing", findings: [{ text: huge("a check failed", 100), files }, { text: huge("a defect", 100), files }], counts: true });
   go("rework", { key: "US-2" });
   go("release", { key: "US-2" });
-  go("thread-open", { key: "US-2", title: huge("US-2: a question", 5), body: huge("the options", 200), job: id });
+  go("thread-open", { key: "US-2", title: huge("US-2: a question", 5), body: huge("the options", 200) });
   go("park", { key: "US-2" });
   go("unblock", { key: "US-2" });
   // The batches the script sends carry several bodies in one answer.
   const together = (...list) => sized(stepArgv(dirs, run, "batch", { opId: `batch-${++ops}`, steps: list.map(([name, fields = {}]) => ({ name, fields })) }));
   together(["unblock-pass"], ["clarity-pending"]);
-  together(["claim", { key: "US-2", stage: "implementing" }], ["context", { key: "US-2" }], ["worktree", { key: "US-2" }]);
+  together(["claim", { key: "US-2", stage: "implementing" }], ["context", { key: "US-2" }], ["task-open", { key: "US-2" }]);
+  for (let i = 0; i < 30; i++) writeFileSync(join(dir, `a-rather-long-name-of-a-file-that-the-task-left-uncommitted-${i}.rs`), "left\n");
+  go("task-ready", { key: "US-2" });
+  go("task-shelve", { key: "US-2" });
   together(["release", { key: "US-2" }], ["context", { key: "US-1" }], ["context", { key: "US-2" }], ["context", { key: "US-3" }]);
   go("block", { key: "US-2" });
   go("sleep", { seconds: 0 });
@@ -3850,5 +3896,149 @@ test("no output the script reads passes 2,000 characters, however long a story's
   t.diagnostic(`the largest outputs: ${JSON.stringify([...sizes].sort((a, b) => b[1] - a[1]).slice(0, 3))}`);
   const over = sizes.filter(([, n]) => n > 2000);
   assert.deepEqual(over, [], `the largest: ${JSON.stringify([...sizes].sort((a, b) => b[1] - a[1]).slice(0, 5))}`);
-  assert.ok(sizes.length >= 39, sizes.length);
+  assert.ok(sizes.length >= 38, sizes.length);
+});
+
+// ---- a run across parts -----------------------------------------------------------------
+
+// A slice cut across two parts: US-1, on the track svc of the part svc in the
+// checkout svc, blocks US-2 on the track board; US-3 on board waits on
+// nothing, and US-4 on svc is no task of the run's.
+function twoParts(t, us1 = {}, extra = {}) {
+  return scratch(t, [story("US-1", { track: "svc", ...us1 }), story("US-2", { track: "board", blocked_by: ["US-1"] }), story("US-3", { track: "board" }), story("US-4", { track: "svc" })], [], extra, { svc: true });
+}
+const svcSha = (dirs, rev) => git(dirs.svc, "rev-parse", rev).trim();
+
+test("a start whose track waits on a task of another part's track opens that part's repository too: deliver/<slug of the start track> at its HEAD, checked out in its delivery worktree with the landed ref on it, its lock under the run's id, .omni/ excluded; run.json keeps the unit, and the body gives it to the script; a track that waits on no other opens nothing more and asks omni nothing more", (t) => {
+  const dirs = twoParts(t);
+
+  const body = start(dirs);
+
+  assert.equal(body.ok, true, body.error);
+  const head = svcSha(dirs, "HEAD");
+  assert.deepEqual(body.units, [{ track: "svc", part: "svc", root: dirs.svc, dir: dirs.svcWork, branch: "deliver/board", tip: head, tree: false }]);
+  assert.deepEqual([body.branch, body.dir, body.root], ["deliver/board", work(dirs), dirs.repo]);
+  assert.deepEqual([svcSha(dirs, "refs/heads/deliver/board"), svcSha(dirs, landedRef)], [head, head]);
+  assert.deepEqual([where(dirs.svcWork), readdirSync(join(dirs.root, "svc-stories"))], [[head, "deliver/board", ""], ["_deliver"]]);
+  assert.deepEqual([readLock(dirs).run, JSON.parse(readFileSync(dirs.svcLock, "utf8")).run], [body.run, body.run]);
+  assert.match(readFileSync(join(dirs.svc, ".git", "info", "exclude"), "utf8"), /^\.omni\/$/m);
+  const info = JSON.parse(readFileSync(runFile(dirs, body.run, "run.json"), "utf8"));
+  assert.deepEqual([info.slug, info.units], ["board", { svc: { part: "svc", root: dirs.svc, partDir: "api", needs: ["US-1"], tip: head, base: "main" } }]);
+
+  const alone = scratch(t, [story("US-1", { track: "board" }), story("US-2", { track: "svc" })], [], {}, { svc: true });
+  const one = start(alone);
+  assert.equal(one.ok, true, one.error);
+  const runJson = JSON.parse(readFileSync(runFile(alone, one.run, "run.json"), "utf8"));
+  assert.deepEqual([one.units, runJson.units, runJson.slug, existsSync(alone.svcLock), existsSync(join(alone.root, "svc-stories"))], [undefined, undefined, undefined, false, false]);
+  assert.deepEqual(alone.state().calls.filter((c) => ["track", "part"].includes(c.argv[0])), []);
+});
+
+test("a start whose foreign part has no folder linked here, or one outside a git checkout, stops before any work, naming the part and the omni link command, and leaves no lock and no thread", (t) => {
+  for (const [what, path, error] of [
+    ["no folder", null, /^the part svc of the track svc, whose US-1 the track board waits on, has no folder linked here \(not_linked: .*\): run omni link <project> --part svc=<path> in the folder that holds it, then start again$/],
+    ["no checkout", "elsewhere", /elsewhere, the folder of the part svc of the track svc, is not in a git checkout with a commit: run omni link <project> --part svc=<path> with the part's folder in its checkout, then start again$/],
+  ]) {
+    const dirs = twoParts(t);
+    if (path) mkdirSync(join(dirs.root, path));
+    dirs.edit((s) => { s.parts.svc = path && join(dirs.root, path); });
+
+    const body = start(dirs);
+
+    assert.deepEqual([body.ok, body.retry], [false, false], what);
+    assert.match(body.error, error, what);
+    assert.deepEqual([existsSync(dirs.lock), existsSync(dirs.svcLock), dirs.state().threads, git(dirs.svc, "branch", "--list", "deliver/board")], [false, false, [], ""], what);
+  }
+});
+
+test("list gives the foreign tasks the run builds first, with trackOf naming their track, then the start track's; a task of the foreign track the run does not build is left out", (t) => {
+  const dirs = twoParts(t);
+  const { run } = start(dirs);
+
+  const body = step(dirs, run, "list");
+
+  assert.deepEqual([body.pickable, body.trackOf, body.waiting], [["US-1", "US-3"], { "US-1": "svc" }, []]);
+});
+
+test("finish in a run across two repositories pushes each one's deliver/<slug> and opens a pull request in each, both titled with the start track and with the report as their text, whose second line lists both; the locks of both are given up and the Run thread gets one report", (t) => {
+  const dirs = twoParts(t);
+  const app = withRemote(dirs);
+  git(dirs.repo, "remote", "set-url", "origin", "https://example.com/acme/app.git");
+  git(dirs.repo, "config", "remote.origin.pushurl", app.bare);
+  const svcBare = join(dirs.root, "svc-origin.git");
+  git(dirs.root, "init", "-q", "--bare", svcBare);
+  git(dirs.svc, "remote", "add", "origin", "https://example.com/acme/svc.git");
+  git(dirs.svc, "config", "remote.origin.pushurl", svcBare);
+  git(dirs.svc, "push", "-q", "origin", "main");
+  const gh = withGh(dirs);
+  const { run, thread: runThread } = start(dirs);
+  const appTip = landOn(dirs, "deliver/board", "badge.rs");
+  const svcTip = landOn({ root: dirs.root, repo: dirs.svc }, "deliver/board", "endpoint.rs");
+
+  const body = step(dirs, run, "finish", { report: noReport });
+
+  assert.deepEqual([body.ok, body.pr, body.prs.map((p) => [p.root, p.pr && p.pr.url, p.pushed, p.why])], [true, { url: "https://example.com/pr/1", created: true }, [[dirs.repo, "https://example.com/pr/1", true, null], [dirs.svc, "https://example.com/pr/2", true, null]]]);
+  assert.deepEqual([app.at("refs/heads/deliver/board"), git(svcBare, "rev-parse", "refs/heads/deliver/board").trim()], [appTip, svcTip]);
+  const [title, second, ...rest] = readFileSync(body.report, "utf8").split("\n");
+  assert.equal(second, "Pull requests: app: https://example.com/pr/1; svc: https://example.com/pr/2");
+  assert.deepEqual(gh.read().prs.map((pr) => [pr.repo, pr.head, pr.base, pr.title, pr.body]), [["example.com/acme/app", "deliver/board", "main", "board", [title, ...rest].join("\n")], ["example.com/acme/svc", "deliver/board", "main", "board", [title, ...rest].join("\n")]]);
+  assert.equal(dirs.state().threads.find((th) => th.id === runThread).posts.length, 1);
+  assert.deepEqual([existsSync(dirs.lock), existsSync(dirs.svcLock)], [false, false]);
+});
+
+test("the base of a run is the branch each of its repositories had checked out at the start, which run.json keeps: after the human switched branch in both checkouts, tests-due still counts from the merge-base with it and finish pushes to its remote and opens the pull request into it; a run.json without a base, of a run started before it was kept, takes the branch checked out", (t) => {
+  const dirs = twoParts(t);
+  const svc = { root: dirs.root, repo: dirs.svc };
+  withRemote(dirs);
+  withRemote(svc, "upstream");
+  git(dirs.svc, "config", "branch.main.remote", "upstream");
+  const gh = withGh(dirs);
+  const { run } = start(dirs);
+  const heads = [sha(dirs, "HEAD"), svcSha(dirs, "HEAD")];
+  landOn(dirs, "deliver/board", "badge.rs");
+  landOn(svc, "deliver/board", "endpoint.rs");
+  // The human switches branch in both checkouts during the run, to look at what landed.
+  for (const repo of [dirs.repo, dirs.svc]) git(repo, "checkout", "-q", "-b", "look", "deliver/board");
+
+  const from = [step(dirs, run, "tests-due").from, step(dirs, run, "tests-due", { track: "svc" }).from];
+  const body = step(dirs, run, "finish", { report: noReport });
+
+  assert.deepEqual(from, heads);
+  // look is on neither remote. Neither remote names a hosted repository, so
+  // the fake gh keeps one pull request for both: svc updates the one app opened.
+  assert.deepEqual(body.prs.map((p) => [p.pushed, p.why]), [[true, null], [true, null]]);
+  assert.deepEqual(gh.read().prs.map((pr) => pr.base), ["main"]);
+
+  const old = scratch(t, [story("US-1")]);
+  withRemote(old);
+  withGh(old);
+  const before = start(old);
+  landOn(old, "deliver/board", "badge.rs");
+  const file = runFile(old, before.run, "run.json");
+  const { base, ...info } = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify(info));
+  git(old.repo, "checkout", "-q", "-b", "look");
+
+  const fell = step(old, before.run, "finish", { report: noReport });
+
+  assert.deepEqual([base, fell.pushed, fell.why], ["main", false, "look is not on origin"]);
+});
+
+test("a foreign task's steps of the delivery folder, sent with its track, act in its part's repository: its folder <stories dir>/_deliver, its record and its landed ref are there, and those of the start repository stay as its start left them; run.json's landing names the track and the repository", (t) => {
+  const dirs = twoParts(t, { status: "reviewed" });
+  const { run } = start(dirs);
+  const base = svcSha(dirs, "HEAD");
+  const dir = join(dirs.root, "svc-stories", "_deliver");
+
+  const opened = step(dirs, run, "task-open", { key: "US-1", track: "svc" });
+  const head = commit(dir, "api/endpoint.rs");
+  const ready = step(dirs, run, "task-ready", { key: "US-1", track: "svc" });
+  const record = JSON.parse(readFileSync(join(dirs.svc, ".omni", "task-board.json"), "utf8"));
+  const landed = step(dirs, run, "task-land", { key: "US-1", head, track: "svc" });
+
+  assert.deepEqual(pick(opened), { ok: true, dir, base, restored: false });
+  assert.deepEqual([ready.outcome, ready.head, record], ["ready", head, { key: "US-1", base }]);
+  assert.deepEqual(pick(landed), { ok: true, landed: true, base, final: head });
+  assert.deepEqual([svcSha(dirs, "refs/omni/landed/board"), where(dir), dirs.story("US-1").status], [head, [head, "deliver/board", ""], "done"]);
+  assert.deepEqual([where(work(dirs)), sha(dirs, landedRef), existsSync(taskFile(dirs))], [[sha(dirs, "HEAD"), "deliver/board", ""], sha(dirs, "HEAD"), false]);
+  assert.deepEqual(JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8")).landed, [{ key: "US-1", base, final: head, track: "svc", root: dirs.svc }]);
 });

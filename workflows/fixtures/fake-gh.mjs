@@ -13,6 +13,9 @@
 // https://example.com/pr/<number>, and prints that address.
 // `pr edit <number> --body-file <file>` replaces that pull request's body, and
 // fails with `no pull request <number>` for a number the state lacks.
+// A pull request created with `--repo <host/owner/repo>` keeps it as `repo`, and
+// `pr list --repo <r>` lists those of that repository and those without one, so
+// that two repositories with branches of the same name keep their own.
 // Flags come in any order after `pr <verb>`.
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
@@ -46,7 +49,8 @@ if (noun === "--version") {
   const head = flag("--head");
   const wanted = flag("--state");
   const fields = flag("--json")?.split(",");
-  const found = state.prs.filter((pr) => (head === undefined || pr.head === head) && (wanted === undefined || pr.state === wanted));
+  const repo = flag("--repo");
+  const found = state.prs.filter((pr) => (head === undefined || pr.head === head) && (wanted === undefined || pr.state === wanted) && (repo === undefined || !pr.repo || pr.repo === repo));
   save();
   out(`${JSON.stringify(found.map((pr) => (fields ? Object.fromEntries(fields.map((f) => [f, pr[f]])) : pr)))}\n`);
 } else if (noun === "pr" && verb === "create") {
@@ -61,6 +65,7 @@ if (noun === "--version") {
     title: flag("--title"),
     headRefOid: null,
     body: readFileSync(flag("--body-file"), "utf8"),
+    ...(flag("--repo") ? { repo: flag("--repo") } : {}),
   });
   save();
   out(`${url}\n`);

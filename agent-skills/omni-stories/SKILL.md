@@ -31,7 +31,7 @@ A user story whose normal path holds a node that waits, waits whole, since its o
 
 ## Cutting
 
-A task is a vertical slice through every layer it needs (schema, server, command line, web), and the app works when it has landed.
+A task is a vertical slice through every layer of its part it needs (schema, server, command line, web), and the app works when it has landed.
 
 - **The normal path first.** Per user story, the first task is its normal path: the story node and the branch below it where everything goes as the story sentence says, down to the outcome the user sees. Something works end to end when it has landed.
 - **Side situations after it.** Every other branch of the user story is a task of its own, or one task together with the few that belong with it (the same screen, the same check). Each names the normal-path task in `Blocked by`.
@@ -44,6 +44,15 @@ A task is a vertical slice through every layer it needs (schema, server, command
 - **The how.** The Description names the operations and tables the task builds or changes, by the names `Operations` and `Tables` give them. How an operation is called, what it returns and how it fails is the builder's to decide. A table is built whole, as `Tables` states it, by the first task that needs it.
 - **Interfaces** name what the task adds that later tasks use (operations and tables, by those same names) and the existing code it uses, by its names in the code.
 - **Dependencies.** A task that uses an operation, a table or code another task adds names that task in `Blocked by`. With no such dependency it says `Blocked by: none`. Order alone is no reason to block.
+- **Parts.** A task changes the code of one part: the owning part `Operations` and `Tables` give its operations and tables. A slice that crosses parts is cut into one task per part, each on a track of its part, chained by `Blocked by` from the part furthest from the user (a backend service) to the track's own task, which comes last. A track's tasks are all its part's.
+  - The slice is still one slice: it is accepted only when its last task passes with every piece running together, so no part's piece is merged or deployed ahead of the rest. The delivery run of the track follows the chain into the other tracks and builds the whole slice.
+  - The other part's track: in `omni track list`, the track of that part named `<this track's name> · <part>`; without one, `omni track create "<this track's name> · <part>" --part "<part>" --description "<what it adds, and for which track>"`, then `omni track link-feature` for each feature of that part it changes.
+  - Its tasks cover no node. Their criteria state what the operation or table does for its caller, their Topic kind is `feature`, and their Description names the track they serve.
+- **Gates.** A run tests a slice with every part running locally, as `Parts` in `Operations` says (`same checkout` or `local`). A part reached only as `deployed: <environment>` cannot be tested inside the slice: its work has to be merged and deployed first, a step no build does. Only then is that step a task of its own, a **gate**, which everything needing the work waits behind. Before cutting one, check whether the part can run locally after all, and say in the report why it cannot.
+  - One gate per such part, on that part's track: `Deploy the <part> changes for <this track> to <environment>`. Topic kind `gate`; it covers no node and changes no file.
+  - It is blocked by every task of that part for this change. Every task that uses that part's work is blocked by the gate, in place of those tasks.
+  - Its criteria state what holds when it is passed: the part's pull request is merged; the environment answers each new or changed operation by its name in `Operations`; a local run of the track's part reaches them.
+  - Its Description ends with the commands that close it once its criteria hold: `omni story unblock <key> --run <run>`, `omni story claim <key> --run <run> --stage implementing`, `omni story move <key> --run <run> --to done`.
 - **Prefactor.** A refactor that makes a later task easy is its own earlier task, Topic kind `prefactor`. It covers no node.
 - **Files.** `change:` lists the paths the task changes, found by reading the code, as backticked paths. `read first:` lists at most 6 paths, such as the closest existing code to follow. A number that depends on the order tasks land in is written as words: "the next free migration number".
 - **Tests.** One `- ` line for each test the task must have, stated as what it pins, then a last line `- copy:` with the closest existing test as a backticked path. The build's test author owns these lines.
@@ -58,7 +67,7 @@ Write each task to a file in the session's scratch directory, in this shape:
 **Description:** <what the user can do when this has landed, in 2-3 sentences>. Builds <operations and tables>.
 Covers, in the track's behaviour tree (`omni behaviour read <id> --track "<name>"`):
 - <node id> v<version> `<node path>`
-**Topic:** <kind: feature | setup | prefactor | bugfix | chart | docs> · <1-3 domain tags>
+**Topic:** <kind: feature | setup | prefactor | gate | bugfix | chart | docs> · <1-3 domain tags>
 **Blocked by:** <US-xxx, ... or none>
 **Interfaces:** <what it adds for later tasks, and the existing code it uses>
 **Files:** change: `<path>`, `<path>` · read first: `<path>`
@@ -100,9 +109,11 @@ omni story add <file> --link <doc>:<node> [--link <doc>:<node>:<label>]...
 
 Pass `--priority <n>` only when the Spec says a task matters more or less than the rest (1 highest, 3 the default; 0 belongs to a task returned from review or testing). Pass `--number-from <n>` only for the project's very first task, when the human gave a number to continue from. Fix a rejected add and retry, so that each task is saved once.
 
+Another part's tasks go first, then a gate when there is one, each added with `--track "<its track>"`. `omni story add` finds the keys of `Blocked by` in its own track only, so a task blocked across tracks is added with its own track's blockers in the file (or `none`), and right after it `omni story edit <key> --blocked-by <all its keys>` sets the whole list, finding keys anywhere in the project. Right after a gate is added, `omni story block <key> --run <run>` flags it as waiting for a person, so no delivery run claims it.
+
 When all are saved, check both:
 
-- `omni story list --pickable` holds, of this run's tasks, exactly those with `Blocked by: none`. Correct a task of this run with `omni story edit <key> --blocked-by <keys>`.
+- Per track, `omni story list --pickable --track "<track>"` holds, of this run's tasks, exactly those with no blocker, gates left out. Correct a task of this run with `omni story edit <key> --blocked-by <keys>`.
 - Coverage: collect the node IDs of the `Covers` lines of every task in `omni story list --json` whose status is not `cancelled`, and hold them against `omni behaviour list --json`. Every settled node of [What is cut](#what-is-cut) is among them.
 
 ## Without code
@@ -144,6 +155,7 @@ Done when all of these hold:
 - every settled node is named in the `Covers` of a task that is not cancelled, and on a second run every changed node has a new task or a line in the report saying its criteria still hold;
 - every node that waits is in the report, with its open question when it has one;
 - no task has more than 4 criteria besides the standard lines;
+- every task changes the code of one part and sits on a track of that part; every task that uses another part's work is blocked by that part's task, or by its gate for a `deployed` part, and every gate is flagged for a person;
 - each user story's first task covers its normal path, and its other tasks are blocked by it;
 - the two checks of [Saving](#saving) pass;
 - the chat asked the human nothing besides which track, and the build has not been started;
@@ -154,6 +166,7 @@ The report, in the chat:
 - The tasks added: key and title, which can start now and which wait for which, and the link to the track (the `omni` skill's Recipes say how a link is built).
 - **Waiting**: each node that waits, with the question on it, and what the human does: "Answer on the Behaviour screen, run omni-behaviour, then omni-stories again."
 - **By default**: each answer you recorded as your own, with its node.
+- **Other parts**: the tracks of other parts that got tasks, and the chain of each crossing slice; for each gate, its key, why the part cannot run locally, what a person does to pass it (merge, deploy), the commands that close it and the tasks waiting behind it.
 - On a second run: per new task, the node that was new or changed, and each backlog task a new one changes.
 - What comes next: "Start the build with omni-deliver when you want it."
 

@@ -24,6 +24,7 @@
 // a node is named by its id, its path, or `.` for the one whose path is "", and a
 // node or question the state lacks is the CLI's not_found (exit 1). `ask` adds an
 // open question asked by the agent OMNI_RUN and OMNI_ROLE name, and prints its ID.
+// A node with a `track` is in that track's tree only, as a story with one is.
 // `doc list` prints the state's docList and `link` its link, which fails as the CLI
 // does in a folder that is not linked. The track's export writes a .png and a .tags
 // per entry of the state's boards, named as the CLI names them:
@@ -32,6 +33,18 @@
 // .tags file in <out>/manifest.json as {path, doc_id, board_id, board}. `checks`
 // without checks in the state reads the [checks] table of the .omni.toml in the
 // current folder, and fails as the CLI does without that file.
+// A story with a `track` is in that track only: `story list`, `--pickable`, `read`
+// and every write with --track honour it, and a story of another track is "no
+// story X in this track", as the CLI says; a story without one is in whichever
+// track a call names, so a state of one track needs none. `blocked_by` holds keys,
+// and `story list --json` also gives each story's `blockers`, resolved across
+// tracks as the CLI gives them: {id, key, track_id, track_name, status,
+// blocker_dropped: false}. `story add` puts the story in the --track it names.
+// `track list --json` gives the state's tracks ([{name, part}]) as {tracks: [{id,
+// project_id, name, description, part_id, state}]}, `part list --json` its parts
+// ({name: path}) as {parts: [{id, name, kind}]}, and `part where <part> --json`
+// {part, path}, or fails with not_linked for a part with no path (null) and
+// unknown_part for one the state lacks.
 // A call without --as, or OMNI_RUN and OMNI_ROLE, fails as the CLI does: no agent identity.
 // Calls at once each read, change and write the state under a lock file
 // beside it, and a write replaces the file whole, as the server serves
@@ -90,17 +103,23 @@ const save = () => {
   if (named("FAKE_OMNI_HANG_AFTER")) hold();
 };
 const out = (text) => process.stdout.write(text);
+// The track a call names, and whether a story is in it.
+const asked = flag("--track");
+const trackOf = (s) => s.track ?? asked;
+const inTrack = (s) => !s.track || !asked || s.track === asked;
 const story = (key) => {
-  const s = state.stories.find((x) => x.key === key);
+  const s = state.stories.find((x) => x.key === key && inTrack(x));
   if (!s) {
-    process.stderr.write(`no story ${key}\n`);
+    process.stderr.write(`${state.stories.some((x) => x.key === key) ? `not_found: no story ${key} in this track` : `no story ${key}`}\n`);
     process.exit(1);
   }
   return s;
 };
+const partId = (name) => `part-${name}`;
+const trackId = (name) => `track-${name}`;
 // The node `given` names: by its id, its path, or `.` for the one whose path is "".
 const node = (given) => {
-  const n = (state.behaviour?.nodes || []).find((x) => x.id === given || x.path === (given === "." ? "" : given));
+  const n = (state.behaviour?.nodes || []).filter(inTrack).find((x) => x.id === given || x.path === (given === "." ? "" : given));
   if (!n) {
     save();
     process.stderr.write(`not_found: no node ${given} in this track\n`);
@@ -191,7 +210,7 @@ if (noun === "--help") {
   save();
 } else if (noun === "behaviour" && verb === "list") {
   save();
-  out(JSON.stringify({ nodes: state.behaviour?.nodes ?? [] }));
+  out(JSON.stringify({ nodes: (state.behaviour?.nodes ?? []).filter(inTrack) }));
 } else if (noun === "behaviour" && verb === "read") {
   const n = node(target);
   save();
@@ -220,6 +239,23 @@ if (noun === "--help") {
     process.exit(1);
   }
   out(JSON.stringify({ question }));
+} else if (noun === "track" && verb === "list") {
+  save();
+  out(JSON.stringify({ tracks: (state.tracks || []).map((t) => ({ id: trackId(t.name), project_id: "p", name: t.name, description: "", part_id: t.part ? partId(t.part) : null, state: "open" })) }));
+} else if (noun === "part" && verb === "list") {
+  save();
+  out(JSON.stringify({ parts: Object.keys(state.parts || {}).map((name) => ({ id: partId(name), name, kind: "service" })) }));
+} else if (noun === "part" && verb === "where") {
+  save();
+  if (!Object.hasOwn(state.parts || {}, target)) {
+    process.stderr.write(`unknown_part: no part named "${target}"; \`omni part list\` shows the parts\n`);
+    process.exit(1);
+  }
+  if (!state.parts[target]) {
+    process.stderr.write(`not_linked: no folder linked to this project lists the part "${target}"; run omni link <project> --part ${target}=<path> in its folder\n`);
+    process.exit(1);
+  }
+  out(JSON.stringify({ part: target, path: state.parts[target] }));
 } else if (noun === "checks" && state.checks) {
   save();
   out(JSON.stringify(state.checks));
@@ -240,16 +276,22 @@ if (noun === "--help") {
     process.stderr.write(readFileSync(process.env.FAKE_OMNI_DOWN, "utf8") || "Connection refused\n");
     process.exit(1);
   }
+  const mine = state.stories.filter(inTrack);
   if (argv.includes("--pickable")) {
     const filesOf = (s) => (s.files_changed?.length ? s.files_changed : s.files_planned) || [];
-    const busy = state.stories.filter((s) => ["implementing", "implemented", "review", "reviewed", "testing"].includes(s.status)).flatMap(filesOf);
+    const busy = mine.filter((s) => ["implementing", "implemented", "review", "reviewed", "testing"].includes(s.status)).flatMap(filesOf);
     const free = (s) => !filesOf(s).some((f) => busy.includes(f));
+    // A blocker on any track holds a story back until it is done or cancelled.
     const finished = (key) => ["done", "cancelled"].includes(state.stories.find((x) => x.key === key)?.status);
     const dependants = (s) => state.stories.filter((x) => !["done", "cancelled"].includes(x.status) && (x.blocked_by || []).includes(s.key)).length;
     const order = (a, b) => (a.priority ?? 3) - (b.priority ?? 3) || dependants(b) - dependants(a) || Number(a.key.slice(3)) - Number(b.key.slice(3));
-    out(state.stories.filter((s) => s.status === "backlog" && !s.blocked && free(s) && (s.blocked_by || []).every(finished)).sort(order).map((s) => `${s.key}\n`).join(""));
+    out(mine.filter((s) => s.status === "backlog" && !s.blocked && free(s) && (s.blocked_by || []).every(finished)).sort(order).map((s) => `${s.key}\n`).join(""));
   } else {
-    out(JSON.stringify({ stories: state.stories }));
+    const blockers = (s) => (s.blocked_by || []).flatMap((key) => {
+      const b = state.stories.find((x) => x.key === key);
+      return b ? [{ id: b.id ?? `id-${b.key}`, key: b.key, track_id: trackId(trackOf(b)), track_name: trackOf(b), status: b.status, blocker_dropped: false }] : [];
+    });
+    out(JSON.stringify({ stories: mine.map((s) => ({ ...s, blockers: blockers(s) })) }));
   }
 } else if (noun === "story" && verb === "add") {
   const lines = readFileSync(target, "utf8").split("\n");
@@ -272,6 +314,7 @@ if (noun === "--help") {
     blocked_by: [],
     files_planned: [...label("Files").matchAll(/`([^`]+)`/g)].map((m) => m[1]),
     priority: Number(flag("--priority") ?? 3),
+    ...(asked ? { track: asked } : {}),
   });
   save();
   out(`US-${n}\n`);

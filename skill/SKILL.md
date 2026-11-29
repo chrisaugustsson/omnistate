@@ -73,11 +73,11 @@ For a track that will be built story by story from the board. Three tools carry 
 
 1. `omni-grill`: the grill session. It writes the Spec doc as the decisions are made.
 2. `omni-stories`: splits the track into tasks (story records) on its board, with criteria from the behaviour tree when the track has one.
-3. `omni-deliver`: the workflow that runs the board, implementing the stories in worktrees, reviewing and testing them.
+3. `omni-deliver`: the workflow that runs the board, implementing, reviewing and testing the stories one at a time, in one delivery folder per repository.
 
 A story's status is one of eight: `backlog`, `implementing`, `implemented`, `review`, `reviewed`, `testing`, `done`, `cancelled`.
 - `implemented` is a waiting status: the implementer has finished and the story waits for a reviewer.
-- `reviewed` is a waiting status: the review passed and the story waits for the test lane.
+- `reviewed` is a waiting status: the review passed and the story waits for its test turn.
 `omni story claim` takes a story only from the waiting state of the stage asked for (backlog for implementing, implemented for review, reviewed for testing); `release` and `block` return a working story to its waiting state.
 
 Start with `omni-grill`; run the next one when the human confirms the step before it.

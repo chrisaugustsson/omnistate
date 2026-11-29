@@ -40,10 +40,10 @@ next-down:
 
 # The test stack: a second copy of the compose stack, project omnistate-test
 # with volumes of its own, at http://omnistate-test.localhost through the edge
-# (fallback http://localhost:8421). The delivery run's test lane builds and
-# tests on it (.omni.toml [checks], docs/delivery-stack.md), so the project
-# omnistate that holds the board is never rebuilt, restarted or written to by a
-# run. `make test-stack-down` removes it with its volumes, which is also how a
+# (fallback http://localhost:8421). A delivery run's tester starts it when the
+# track's Test rig says so (docs/delivery-stack.md), so the project omnistate
+# that holds the board is never rebuilt, restarted or written to by a run.
+# `make test-stack-down` removes it with its volumes, which is also how a
 # migration a failed story applied leaves its database.
 TEST_STACK := OMNI_PORT=8421 docker compose -p omnistate-test
 
