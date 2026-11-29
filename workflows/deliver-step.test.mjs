@@ -1414,7 +1414,8 @@ test("repo-open creates deliver/<slug> at HEAD and the lane worktree, and gives 
   assert.equal(body.checks.fast, "make check");
   assert.equal(sha(dirs, "refs/heads/deliver/board"), sha(dirs, "HEAD"));
   assert.equal(git(dirs.lane, "rev-parse", "HEAD").trim(), sha(dirs, "HEAD"));
-  assert.equal(JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8")).tip, sha(dirs, "HEAD"));
+  const info = JSON.parse(readFileSync(runFile(dirs, run, "run.json"), "utf8"));
+  assert.deepEqual([info.tip, info.base], [sha(dirs, "HEAD"), "main"]);
   dirs.edit((s) => { s.docList = []; });
   assert.equal(step(dirs, run, "repo-open", {}).setup, null);
 });
@@ -2331,7 +2332,7 @@ test("what the run itself writes leaves a story's clarity check done: its links 
 
 // ---- the run's thread, its checks and its timings -------------------------------------
 
-test("start opens the run's thread on the track, named Run <run> as omni-deliver.js names it, returns it, and keeps it in run.json with the run's start, tip, checks and the track's how", (t) => {
+test("start opens the run's thread on the track, named Run <run> as omni-deliver.js names it, returns it, and keeps it in run.json with the run's start, tip, base, checks and the track's how", (t) => {
   const dirs = scratch(t);
 
   const body = start(dirs);
@@ -2339,7 +2340,7 @@ test("start opens the run's thread on the track, named Run <run> as omni-deliver
   assert.deepEqual(dirs.state().threads.map((th) => [th.id, th.title, th.track, th.posts]), [[body.thread, `Run ${body.run}`, "board", []]]);
   const info = JSON.parse(readFileSync(runFile(dirs, body.run, "run.json"), "utf8"));
   assert.ok(Date.now() - Date.parse(info.started) < 60000);
-  assert.deepEqual({ ...info, started: null }, { run: body.run, track: "board", root: dirs.repo, thread: body.thread, started: null, tip: body.tip, checks: body.checks, how: body.how, landed: [] });
+  assert.deepEqual({ ...info, started: null }, { run: body.run, track: "board", root: dirs.repo, thread: body.thread, started: null, tip: body.tip, base: "main", checks: body.checks, how: body.how, landed: [] });
 });
 
 test("checks-set merges checks into the run's run.json and gives all six back, stack_reset among them; an unknown check, or a command that is not a string, is refused", (t) => {
@@ -3333,6 +3334,23 @@ test("the report lists each task once: waiting on an open question with its node
   assert.deepEqual(text.split("\n").filter((l) => l.startsWith("## ")), ["## Built", "## Waiting on a question", "## Failed", "## Waiting for another task", "## Not started", "## Not compared with its board", "## Pending human checks", "## Council", "## Journeys", "## Timings"]);
 });
 
+test("the report lists a parked task's finding without the end of the failed check's output, which the finding on the board keeps: what a check printed reaches neither the pull request's text nor the Run thread", (t) => {
+  const dirs = scratch(t, [story("US-1")]);
+  const { run, lane, thread: runThread } = start(dirs);
+  const printed = "DATABASE_URL=postgres://app:s3cret@db.example.com/app";
+  const { id } = step(dirs, run, "job-start", { name: "stack", cmd: `echo ${printed}; exit 1`, cwd: lane });
+  step(dirs, run, "job-wait", { id, maxSeconds: 30 });
+  step(dirs, run, "finding", { key: "US-1", stage: "testing", findings: [{ text: "The stack check failed.", files: [], job: id }] });
+
+  const body = step(dirs, run, "finish", { report: { ...noReport, tries: 1 } });
+
+  const text = readFileSync(body.report, "utf8");
+  assert.equal(sectionOf(text, "Failed"), "- US-1 Story US-1: parked after 1 tries\n  - The stack check failed.");
+  assert.ok(!text.includes("s3cret"), text);
+  assert.ok(!dirs.state().threads.find((th) => th.id === runThread).posts[0].body.includes("s3cret"));
+  assert.equal(dirs.story("US-1").findings[0].text, `[attempt 1] The stack check failed.\n\nThe end of its output:\n\`\`\`\n${printed}\n\`\`\``);
+});
+
 test("the report lists a setup task that landed under Built, with the commits up to its head, and closes Waiting on a question with no line about answers when no task waits", (t) => {
   const { dirs, run } = setupRun(t, [setupStory("US-1", { status: "implementing" })]);
   gitInit(dirs);
@@ -3398,6 +3416,22 @@ test("the report's timings sort the job columns by name, show a time under a sec
   const timings = readFileSync(body.report, "utf8").split("## Timings\n")[1];
   const time = String.raw`(?:<1s|\d+s)`;
   assert.match(timings, new RegExp(String.raw`^The run took ${time}\.\n\n\| Story \| Total \| implementing \| review \| testing \| rebase \| alpha \| zeta \|\n\|---\|---\|---\|---\|---\|---\|---\|---\|\n\| US-1 \| ${time} \| - \| - \| [1-9]\d*s \| <1s \| - \| <1s \|\n\| US-2 \| ${time} \| - \| - \| - \| - \| <1s \| - \|\n\nA time with \(n\) after it adds up n of them: claims of the stage, rebases, or runs of the job\.\n$`), timings);
+});
+
+test("the report's timings count a rework as the start of implementing: the time a task's next try takes is under implementing, not under the stage that sent it back", async (t) => {
+  const dirs = scratch(t, [story("US-1", { status: "implemented" })]);
+  const { run } = start(dirs);
+  step(dirs, run, "claim", { key: "US-1", stage: "review" });
+  step(dirs, run, "finding", { key: "US-1", stage: "review", findings: [{ text: "The badge is blue", files: [] }] });
+  step(dirs, run, "rework", { key: "US-1" });
+  // The implementer of the second try takes 3 s.
+  await pause(3000);
+  step(dirs, run, "context", { key: "US-1" });
+
+  const body = step(dirs, run, "finish", { report: noReport });
+
+  const timings = readFileSync(body.report, "utf8").split("## Timings\n")[1];
+  assert.match(timings, /\n\| US-1 \| \d+s \| (?:[3-9]|\d\d)s \| (?:<1s|[12]s) \| - \| - \|\n/, timings);
 });
 
 // ---- the pull request -------------------------------------------------------------------
@@ -3850,7 +3884,7 @@ test("a start whose track waits on a task of another part's track opens that par
   assert.deepEqual([readLock(dirs).run, JSON.parse(readFileSync(dirs.svcLock, "utf8")).run], [body.run, body.run]);
   assert.match(readFileSync(join(dirs.svc, ".git", "info", "exclude"), "utf8"), /^\.omni\/$/m);
   const info = JSON.parse(readFileSync(runFile(dirs, body.run, "run.json"), "utf8"));
-  assert.deepEqual([info.slug, info.units], ["board", { svc: { part: "svc", root: dirs.svc, partDir: "api", needs: ["US-1"], checks: body.checks, tip: head } }]);
+  assert.deepEqual([info.slug, info.units], ["board", { svc: { part: "svc", root: dirs.svc, partDir: "api", needs: ["US-1"], checks: body.checks, tip: head, base: "main" } }]);
 
   const alone = scratch(t, [story("US-1", { track: "board" }), story("US-2", { track: "svc" })], [], {}, { svc: true });
   const one = start(alone);
@@ -3953,4 +3987,42 @@ test("finish in a run across two repositories pushes each one's deliver/<slug> a
   assert.deepEqual(gh.read().prs.map((pr) => [pr.repo, pr.head, pr.base, pr.title, pr.body]), [["example.com/acme/app", "deliver/board", "main", "board", [title, ...rest].join("\n")], ["example.com/acme/svc", "deliver/board", "main", "board", [title, ...rest].join("\n")]]);
   assert.equal(dirs.state().threads.find((th) => th.id === runThread).posts.length, 1);
   assert.deepEqual([existsSync(dirs.lock), existsSync(dirs.svcLock)], [false, false]);
+});
+
+test("the base of a run is the branch each of its repositories had checked out at the start, which run.json keeps: after the human switched branch in both checkouts, tests-due still counts from the merge-base with it and finish pushes to its remote and opens the pull request into it; a run.json without a base, of a run started before it was kept, takes the branch checked out", (t) => {
+  const dirs = twoParts(t);
+  const svc = { root: dirs.root, repo: dirs.svc };
+  withRemote(dirs);
+  withRemote(svc, "upstream");
+  git(dirs.svc, "config", "branch.main.remote", "upstream");
+  const gh = withGh(dirs);
+  const { run } = start(dirs);
+  const heads = [sha(dirs, "HEAD"), svcSha(dirs, "HEAD")];
+  landOn(dirs, "deliver/board", "badge.rs");
+  landOn(svc, "deliver/board", "endpoint.rs");
+  // The human switches branch in both checkouts during the run, to look at what landed.
+  for (const repo of [dirs.repo, dirs.svc]) git(repo, "checkout", "-q", "-b", "look", "deliver/board");
+
+  const from = [step(dirs, run, "tests-due").from, step(dirs, run, "tests-due", { track: "svc" }).from];
+  const body = step(dirs, run, "finish", { report: noReport });
+
+  assert.deepEqual(from, heads);
+  // look is on neither remote. Neither remote names a hosted repository, so
+  // the fake gh keeps one pull request for both: svc updates the one app opened.
+  assert.deepEqual(body.prs.map((p) => [p.pushed, p.why]), [[true, null], [true, null]]);
+  assert.deepEqual(gh.read().prs.map((pr) => pr.base), ["main"]);
+
+  const old = scratch(t, [story("US-1")]);
+  withRemote(old);
+  withGh(old);
+  const before = start(old);
+  landOn(old, "deliver/board", "badge.rs");
+  const file = runFile(old, before.run, "run.json");
+  const { base, ...info } = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify(info));
+  git(old.repo, "checkout", "-q", "-b", "look");
+
+  const fell = step(old, before.run, "finish", { report: noReport });
+
+  assert.deepEqual([base, fell.pushed, fell.why], ["main", false, "look is not on origin"]);
 });

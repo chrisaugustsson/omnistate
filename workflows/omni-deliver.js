@@ -29,6 +29,33 @@ export const meta = {
 // ---- args ------------------------------------------------------------------
 const A = args && typeof args === 'object' ? args : {}
 if (typeof A.track !== 'string' || !A.track.trim()) throw new Error('Pass the track: args {track: "<name>"}')
+// An arg that is no option, or a value its option does not take, stops the
+// run here: read on, a misspelled storyLimit would build the whole track,
+// tries "3" would give 5, and tests false would still write tests. An option
+// left out, or undefined, takes its default. tests task still runs, as end,
+// and implementers and reviewers take any value: they have no effect.
+const whole = [(v) => Number.isInteger(v) && v > 0, 'a whole number above 0']
+const yesNo = [(v) => v === true || v === false, 'true or false']
+const object = [(v) => !!v && typeof v === 'object' && !Array.isArray(v), 'an object']
+const OPTIONS = {
+  track: null,
+  storyLimit: whole,
+  force: yesNo,
+  clarity: yesNo,
+  tests: [(v) => ['end', 'now', 'off', 'task'].includes(v), 'end, now, off or task'],
+  tries: whole,
+  checks: object,
+  models: object,
+  agentTypes: object,
+  helper: [(v) => typeof v === 'string', 'a string'],
+  implementers: null,
+  reviewers: null,
+}
+for (const [name, value] of Object.entries(A)) {
+  if (!Object.keys(OPTIONS).includes(name)) throw new Error(`args has no option ${name}: the options are ${Object.keys(OPTIONS).join(', ')}`)
+  const [takes, what] = OPTIONS[name] || []
+  if (takes && value !== undefined && !takes(value)) throw new Error(`args.${name} takes ${what}, not ${JSON.stringify(value)}`)
+}
 const track = A.track
 // The distinct stories a run takes at most, for a first run on a track.
 const storyLimit = Number.isInteger(A.storyLimit) && A.storyLimit > 0 ? A.storyLimit : Infinity
@@ -55,7 +82,7 @@ const MODELS = { clarity: 'opus', council: 'opus', impl: 'sonnet', implRetry: 'o
 const AGENT_TYPES = { clarity: 'omni-clarity', council: 'omni-council', impl: 'omni-impl', implRetry: 'omni-impl', review: 'omni-review', verify: 'omni-verify', tests: 'omni-tests', final: 'omni-final', docs: 'omni-docs', courier: 'omni-courier', ...(A.agentTypes || {}) }
 
 // Attempts a story gets since the human's latest answer: args.tries, 5 when
-// it is not a whole number above 0.
+// it is left out.
 const MAX_ATTEMPTS = Number.isInteger(A.tries) && A.tries > 0 ? A.tries : 5
 // Blocking questions one clarity check asks; the rest take their
 // recommendation, deferred by the cap.

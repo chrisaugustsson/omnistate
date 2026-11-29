@@ -87,7 +87,9 @@
 //   tree (whether the track has a behaviour tree), how ({operations,
 //   tables}: the IDs of the track's docs Operations and Tables, or null,
 //   which run.json keeps too), checks, base (the branch checked out in the
-//   root, or null), setupTask (the key of the task "Set up the project"
+//   root, or null; run.json keeps it, and the pull request goes into it
+//   whatever is checked out when the run ends),
+//   setupTask (the key of the task "Set up the project"
 //   while it is not done or cancelled, else null), stories ({keys, counts
 //   by status, blocked}), released, log and setup (the ID of the
 //   project-level architecture doc titled Setup, else null). deliver/<slug> is created at HEAD, moved
@@ -107,8 +109,9 @@
 //   lane and its checks; and a tip worktree, <stories dir>/_tip, detached at
 //   that branch's tip. The body then has units ([{track, part, root, laneDir,
 //   branch, checks, tip, tipDir}]), and run.json slug and units ({[track]:
-//   {part, root, partDir, needs, checks, tip}}, needs the keys of the tasks
-//   the run builds there); a run of one track has neither
+//   {part, root, partDir, needs, checks, tip, base}}, needs the keys of the
+//   tasks the run builds there, base the branch checked out in that
+//   repository); a run of one track has neither
 // - list {}: waiting (the implemented and reviewed stories not blocked,
 //   each with key and status), pickable (those with a worktree from an
 //   earlier attempt first, then in the board's order: priority, then how
@@ -139,7 +142,8 @@
 //   resolved, and done
 // - repo-open {}: branch, tip, lane, checks, base, setup (the ID of the
 //   project-level Setup doc, or null), log; what start does with git in a
-//   run without a setup task, once the setup task has landed
+//   run without a setup task, once the setup task has landed. run.json keeps
+//   the tip and the base
 // - claim {key, stage}, rework {key}, release {key}, move {key, to}, block
 //   {key} and unblock {key}: key, status, blocked, holder. rework moves a
 //   story sent back to the backlog and claims it for implementing, in one
@@ -236,7 +240,8 @@
 //   boards, reason}]}}: thread, posted, report, stopped, pr ({url, created}
 //   or null), pushed and why (why there is no pull request, else null). The
 //   only step that pushes: it pushes deliver/<slug> to the remote of the base
-//   branch and opens the pull request into the base, or updates the open
+//   branch, the one run.json keeps from the start, and opens the pull request
+//   into the base, or updates the open
 //   one, with the report as its text, whose second line names it or says why
 //   there is none; it merges nothing. The tasks that wait, failed or were
 //   not started, and the questions and threads they wait on, come from the
@@ -442,7 +447,8 @@ const recordedOp = (root, runId, step, opId) => {
   return Object.hasOwn(ops, opId) ? ops[opId] : null
 }
 // run.json holds the run: its track, root, thread, checks, the tip of
-// deliver/<slug> at its start, the track's how, and the stories it landed.
+// deliver/<slug> and the branch checked out (base) at its start, the track's
+// how, and the stories it landed.
 const runPathOf = (root, runId) => path.join(runDirOf(root, runId), 'run.json')
 // .omni/restarted-<slug> holds the old tip of a deliver/<slug> whose pull
 // request was merged and that a run started again at HEAD. finish's push takes
@@ -827,12 +833,13 @@ const unitBoard = (b, unit) => boardOf(unit.root, b.runId, unit.track, { runRoot
 const foreignBoards = (b, info) => foreignUnits(info).map((unit) => ({ unit, board: unitBoard(b, unit) }))
 const needed = (unit) => (s) => (unit.needs || []).includes(s.key)
 // The repositories of the run other than the run root's, each once, with
-// the board of its first unit and the tip of its deliver/<slug> at the start.
+// the board of its first unit, and the tip of its deliver/<slug> and its base
+// branch at the start.
 const foreignRepos = (b, info) => {
   const repos = []
   for (const unit of foreignUnits(info)) {
     if (real(unit.root) === real(b.runRoot) || repos.some((r) => real(r.root) === real(unit.root))) continue
-    repos.push({ root: unit.root, tip: unit.tip, board: unitBoard(b, unit) })
+    repos.push({ root: unit.root, tip: unit.tip, base: unit.base, board: unitBoard(b, unit) })
   }
   return repos
 }
@@ -1260,7 +1267,9 @@ const STAGES = ['implementing', 'review', 'testing']
 // from a claim the board took to the story's last step before its next one,
 // which takes in the agents between them; in its rebases, which lane-prepare
 // times apart from the lane's checkout; and in its jobs, by name in order. A
-// count after a time says how many there were.
+// count after a time says how many there were. A rework is the claim of a
+// story's next try, for implementing: the script sends it in place of a
+// claim, and its payload names no stage.
 const timingTable = (records, jobs) => {
   const at = (iso) => Date.parse(iso)
   const keyed = records.filter((r) => r.key).sort((x, y) => at(x.started) - at(y.started))
@@ -1281,9 +1290,9 @@ const timingTable = (records, jobs) => {
     let open = null
     const close = () => { if (open) add(times, open.stage, open.to - open.from) }
     for (const r of mine) {
-      if (r.step === 'claim' && r.ok) {
+      if ((r.step === 'claim' || r.step === 'rework') && r.ok) {
         close()
-        open = { stage: r.stage, from: at(r.started), to: at(r.ended) }
+        open = { stage: r.step === 'rework' ? 'implementing' : r.stage, from: at(r.started), to: at(r.ended) }
       } else if (open) open.to = Math.max(open.to, at(r.ended))
       if (r.step === 'rebase') add(times, 'rebase', r.ms)
     }
@@ -1372,7 +1381,10 @@ const reportText = (b, info, report) => {
   const failedLines = parked.map((s) => {
     const { findings } = findingsOf(s)
     const last = findings.length ? findings[findings.length - 1].findings : []
-    return [`${named(s.key)}: parked after ${tries} tries`, ...last.map((f) => `  - ${cut(f.text.replace(/\s+/g, ' ').trim(), 300)}`)].join('\n')
+    // Only the finding's own text, without the end of a failed check's log
+    // that jobTail put after it for the next implementer: the report is the
+    // pull request's text, and a check can print a password.
+    return [`${named(s.key)}: parked after ${tries} tries`, ...last.map((f) => `  - ${cut(f.text.split('\n\nThe end of its output:\n')[0].replace(/\s+/g, ' ').trim(), 300)}`)].join('\n')
   })
   for (const o of list(report.outcomes)) {
     if (!o.key || o.outcome !== 'failed' || listed.has(o.key)) continue
@@ -1426,8 +1438,9 @@ const reportText = (b, info, report) => {
 
 // ---- the pull request ------------------------------------------------------
 // finish is the only step that pushes: the track's branch to the remote of
-// the base branch, the one checked out in the root, and one pull request from
-// it into the base, with the report as its text. It merges nothing.
+// the base branch, the one checked out in the root at the run's start, and
+// one pull request from it into the base, with the report as its text. It
+// merges nothing.
 const PUSH_MS = 5 * 60000
 const NO_BRANCH = 'the track has no branch yet'
 const PR_MAX = 60000
@@ -1468,10 +1481,13 @@ const ghRepoOf = (root, remote) => ghRepo((tryRun('git', ['-C', root, 'remote', 
 // the remote and base, with the open pull request when there is one. Only gh
 // pr list reaches the network: the other reasons come from local refs. tip
 // is the tip of deliver/<slug> at the run's start in that repository, null
-// when the run never made the branch.
-const prPlan = (b, tip) => {
+// when the run never made the branch. stored is the base branch as run.json
+// keeps it, the one checked out there at the start: the human may have
+// switched branch since. A run started before run.json kept it has none, and
+// takes the branch checked out now.
+const prPlan = (b, tip, stored) => {
   if (!tip) return { why: NO_BRANCH }
-  const base = baseOf(b.root)
+  const base = stored === undefined ? baseOf(b.root) : stored
   if (!base) return { why: 'the checkout has no branch checked out' }
   const remote = (tryRun('git', ['-C', b.root, 'config', `branch.${base}.remote`]) || '').trim() || 'origin'
   if (!(tryRun('git', ['-C', b.root, 'remote']) || '').split('\n').map((l) => l.trim()).includes(remote)) return { why: 'the checkout has no remote' }
@@ -1491,10 +1507,10 @@ const prPlan = (b, tip) => {
 // Pushes the track's branch and opens its pull request, titled title, or
 // says why not: {pr: {url, created} | null, pushed, why}. A failure is the
 // answer's why, never a throw.
-const pullRequest = (b, tip, body, title) => {
+const pullRequest = (b, tip, base, body, title) => {
   let plan
   try {
-    plan = prPlan(b, tip)
+    plan = prPlan(b, tip, base)
   } catch (e) {
     return { pr: null, pushed: false, why: firstLine(e) }
   }
@@ -1714,7 +1730,9 @@ const STEPS = {
 
   // What start does with git in a run without a setup task, once the setup
   // task has landed: deliver/<slug> at HEAD, the checks, the lane worktree.
-  // The checks go into run.json under those checks-set gave the run.
+  // The checks go into run.json under those checks-set gave the run, and so
+  // does the branch checked out, as the run's base: a setup run's start did
+  // nothing with git, and the setup task may have made the repository since.
   'repo-open': (b) => {
     if (!ownTree(b.root)) return { ok: false, error: `${b.root} is not a git repository`, retry: false }
     if (!hasRepo(b.root)) return { ok: false, error: `${b.root} has no commit to start the track's branch from`, retry: false }
@@ -1729,8 +1747,9 @@ const STEPS = {
       throw e
     }
     laneAtStart(b, tip)
-    const { checks } = updateRun(b.runRoot, b.runId, (info) => ({ ...info, tip, checks: checksOf(plan.checks, info.set) }))
-    return { branch: b.branch, tip, lane: b.lane, checks, base: baseOf(b.root), setup: setupDocOf(b), log }
+    const base = baseOf(b.root)
+    const { checks } = updateRun(b.runRoot, b.runId, (info) => ({ ...info, tip, base, checks: checksOf(plan.checks, info.set) }))
+    return { branch: b.branch, tip, lane: b.lane, checks, base, setup: setupDocOf(b), log }
   },
 
   claim: stateWrite('claim', ['stage'], (p) => ['--stage', p.stage], (s, p, b) => s.status === p.stage && !!s.holder && s.holder.run === b.runId),
@@ -2319,15 +2338,19 @@ const STEPS = {
   // of the track is open (each is done or cancelled), or with now, and
   // deliver/<slug> moved since they last landed, which tests-land records in
   // refs/omni/tests/<slug>. from: the commit they were written up to, else
-  // the merge-base of the checkout's branch and the tip, else null; done: the
-  // keys of the done tasks; open: the keys of the others.
-  'tests-due': (b, p) => {
+  // the merge-base of the base branch and the tip, else null; done: the
+  // keys of the done tasks; open: the keys of the others. The base branch is
+  // the one the start found checked out in the step's repository, as
+  // run.json keeps it; a run started before run.json kept it takes the one
+  // checked out now.
+  'tests-due': (b, p, { info }) => {
     const tip = tipOf(b)
     const stories = b.listStories()
     const done = stories.filter((s) => s.status === 'done').map((s) => s.key)
     const open = stories.filter((s) => s.status !== 'done' && s.status !== 'cancelled').map((s) => s.key)
     const last = (tryRun('git', ['-C', b.root, 'rev-parse', '--verify', '--quiet', testsRefOf(b)]) || '').trim()
-    const base = baseOf(b.root)
+    const stored = b.foreign ? ((info.units || {})[b.track] || {}).base : info.base
+    const base = stored === undefined ? baseOf(b.root) : stored
     const from = last && isAncestorIn(b.root, last, tip) ? last : base ? (tryRun('git', ['-C', b.root, 'merge-base', base, tip]) || '').trim() || null : null
     const why = from === tip ? `the track's tests are up to date at ${short(tip)}` : open.length && p.now !== true ? `${open.length} task${open.length === 1 ? '' : 's'} of the track ${open.length === 1 ? 'is' : 'are'} open` : done.length === 0 ? 'no task of the track is done' : null
     return { due: why === null, from, tip, done: done.slice(0, 200), open: open.slice(0, LISTED), why }
@@ -2392,13 +2415,13 @@ const STEPS = {
       // them; a repeat goes on with what the first try did.
       let pull = marker && marker.pull
       if (!pull) {
-        pull = pullRequest(b, info.tip, body, info.track)
+        pull = pullRequest(b, info.tip, info.base, body, info.track)
         mark({ pull })
       }
       const pulls = { ...(marker && marker.pulls) }
       for (const o of others) {
         if (pulls[o.root]) continue
-        pulls[o.root] = pullRequest(o.board, o.tip, body, info.track)
+        pulls[o.root] = pullRequest(o.board, o.tip, o.base, body, info.track)
         mark({ pulls: { ...pulls } })
       }
       const all = [{ board: b, pull }, ...others.map((o) => ({ board: o.board, pull: pulls[o.root] }))]
@@ -2515,7 +2538,7 @@ const start = (flags) => {
   }
   body = { ok: true, received, ...body }
   fs.mkdirSync(path.join(runDirOf(root, runId), 'in'), { recursive: true })
-  writeJson(runPathOf(root, runId), { run: runId, track, root, thread: body.thread, started: now.toISOString(), tip: body.tip, checks: body.checks, how: body.how, landed: [], ...(ctx.units ? { slug: slugOf(track), units: ctx.units } : {}) })
+  writeJson(runPathOf(root, runId), { run: runId, track, root, thread: body.thread, started: now.toISOString(), tip: body.tip, base: body.base, checks: body.checks, how: body.how, landed: [], ...(ctx.units ? { slug: slugOf(track), units: ctx.units } : {}) })
   recordOp(root, runId, 'start', opId, body)
   return body
 }
@@ -2635,7 +2658,7 @@ const startRun = (b, log, setupTask = null, ctx = {}) => {
     const shared = !r && !repo
     return { track: unit.track, part: unit.part, root: unit.root, laneDir: shared ? null : board.lane, branch: shared ? null : board.branch, checks: r ? r.plan.checks : repo ? repo.checks : checksOf({}), tip: r ? r.tip : tip, tipDir: r ? board.tipDir : null }
   })
-  if (units.length) ctx.units = Object.fromEntries(units.map((unit, i) => [unit.track, { part: unit.part, root: unit.root, partDir: unit.partDir, needs: unit.needs, checks: unitBody[i].checks, tip: unitBody[i].tip }]))
+  if (units.length) ctx.units = Object.fromEntries(units.map((unit, i) => [unit.track, { part: unit.part, root: unit.root, partDir: unit.partDir, needs: unit.needs, checks: unitBody[i].checks, tip: unitBody[i].tip, base: baseOf(unit.root) }]))
   const counts = {}
   for (const s of stories) counts[s.status] = (counts[s.status] || 0) + 1
   return {

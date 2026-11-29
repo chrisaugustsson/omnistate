@@ -462,6 +462,35 @@ test("without args.helper a courier runs ~/.claude/omni/deliver-step.mjs, for it
   assert.deepEqual(logs, [1, 2, 3].map((i) => `courier:start: the courier returned nothing; trying again (${i} of 3)`));
 });
 
+test("an arg that is no option, or a value its option does not take, stops the run before its first agent, with an error that names the arg and what it takes; implementers and reviewers take any value", { timeout: 60000 }, async (t) => {
+  const dirs = scratch(t);
+  const options = "track, storyLimit, force, clarity, tests, tries, checks, models, agentTypes, helper, implementers, reviewers";
+  const refused = [
+    [{ storylimit: 3 }, `args has no option storylimit: the options are ${options}`],
+    [{ storyLimit: "3" }, 'args.storyLimit takes a whole number above 0, not "3"'],
+    [{ storyLimit: 0 }, "args.storyLimit takes a whole number above 0, not 0"],
+    [{ tries: "3" }, 'args.tries takes a whole number above 0, not "3"'],
+    [{ tries: 2.5 }, "args.tries takes a whole number above 0, not 2.5"],
+    [{ force: "yes" }, 'args.force takes true or false, not "yes"'],
+    [{ clarity: 0 }, "args.clarity takes true or false, not 0"],
+    [{ tests: false }, "args.tests takes end, now, off or task, not false"],
+    [{ tests: "never" }, 'args.tests takes end, now, off or task, not "never"'],
+    [{ checks: "make lint" }, 'args.checks takes an object, not "make lint"'],
+    [{ models: ["opus"] }, 'args.models takes an object, not ["opus"]'],
+    [{ agentTypes: null }, "args.agentTypes takes an object, not null"],
+    [{ helper: 3 }, "args.helper takes a string, not 3"],
+  ];
+  for (const [args, message] of refused) {
+    const { error, calls } = await deliver(dirs, args);
+
+    assert.deepEqual([error && error.message, calls], [message, []], JSON.stringify(args));
+  }
+
+  const { error } = await deliver(dirs, { implementers: "3", reviewers: null });
+
+  assert.equal(error, null);
+});
+
 test("a courier that returns nothing, miscopies the payload or changes the output is sent again with the same opId, on courierRetry from the first miscopy on: the helper refuses the miscopy and answers the repeat from its record, so the claim is made once and the story goes on", { timeout: 60000 }, async (t) => {
   const dirs = scratch(t, [story("US-1")]);
   const faults = ["nothing", "payload", "output"];

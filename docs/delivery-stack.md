@@ -317,7 +317,8 @@ once, for the whole feature:
 - One author, on the `tests` model, works in the lane worktree, which is idle
   and at the tip by then, and commits on its detached HEAD. It is told every
   done story, the diff the track made since its tests last landed (else since
-  the merge-base with the checkout's branch), the test obligations by their
+  the merge-base with the branch the checkout had checked out at the start),
+  the test obligations by their
   decisions, and the regression-test policy, with the
   tests covering the track as a whole. It never asks a question: a row the
   stories do not settle gets no test.
@@ -591,7 +592,9 @@ still run, writes the report, pushes `deliver/<slug>` to the remote of the base
 branch (its `branch.<base>.remote`, else `origin`), and opens one pull request
 into the base with `gh pr create`, titled with the feature's name, or updates
 the open one with `gh pr edit`. The base is the branch the checkout had
-checked out. The pull request's text is the report; past 60,000 characters it
+checked out when the run started, which `start` keeps in `run.json` (`repo-open`
+in a setup run): a branch the human switches to during the run changes
+nothing. The pull request's text is the report; past 60,000 characters it
 loses its Timings, and then is cut with a line that points at the Run thread.
 Then the report, with the pull request's address as its second line, goes on
 the Run thread and into `.omni/runs/<run>/report.md`, and the lock is given
@@ -603,7 +606,7 @@ line says why and names the branch:
 cases, the first that holds:
 
 - the feature has no branch yet, as after a setup run whose task did not land;
-- the checkout has no branch checked out;
+- the checkout had no branch checked out at the start;
 - the checkout has no remote;
 - the base branch is not on the remote;
 - `gh` is not installed, or cannot list pull requests there;
@@ -741,7 +744,8 @@ from it as unknown, which the report says. It has, in order:
 - Waiting on a question: each open question, with its node and its
   recommendation, or the open thread, from the board;
 - Failed: the tasks parked after their last try, with the last try's findings, and
-  those stopped on an error, with the error;
+  those stopped on an error, with the error; a finding is listed without the
+  end of a failed check's output, which the board keeps with it;
 - Waiting for another task: the backlog tasks held through `blocked_by` by a
   task that waits or failed, with the keys they wait for;
 - Not started: the rest of the backlog;
