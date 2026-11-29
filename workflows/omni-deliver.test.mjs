@@ -1852,6 +1852,7 @@ test("prompts give the context first and the criteria and the task last, tell th
     assert.ok(at.every((n) => n > 0), `${headings} in ${prompt}`);
     assert.deepEqual(at, [...at].sort((a, b) => a - b), prompt);
     assert.match(prompt, /\nThe workflow makes every write to the board itself, through its helper, from what you return\./);
+    assert.match(prompt, /\nA scratch file you make along the way, such as a screenshot or a log, goes in the folder of that file, and nowhere else/);
     assert.doesNotMatch(prompt, /SPEC NODE|Show a badge|The badge is red|It looks right|Which red|#c00|doc-spec|n1|counts/);
   }
   for (const [prompt, role] of [[clarity.prompt, "clarity"], [impl.prompt, "impl"], [review.prompt, "review"]]) {

@@ -406,6 +406,7 @@ const resultFile = (file) => `## Your result, as a file
 The workflow writes to the board from a file of yours, not from a copy of your words. Before you return, use the Write tool to create this file:
 ${file}
 Its whole content is your result as JSON: the same object you return, with the same fields and the same text, character for character. If the Write tool refuses because the file exists, Read the file, then Write it.
+A scratch file you make along the way, such as a screenshot or a log, goes in the folder of that file, and nowhere else: the folder you start in is a person's checkout.
 `
 // A role agent, whose result the script may write to the board: the prompt,
 // a function of the file, asks for that file as well.
