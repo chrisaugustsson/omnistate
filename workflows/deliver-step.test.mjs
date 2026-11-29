@@ -3877,7 +3877,7 @@ test("a start whose track waits on a task of another part's track opens that par
 
   assert.equal(body.ok, true, body.error);
   const head = svcSha(dirs, "HEAD");
-  assert.deepEqual(body.units, [{ track: "svc", part: "svc", root: dirs.svc, laneDir: dirs.svcLane, branch: "deliver/board", checks: body.checks, tip: head, tipDir: dirs.svcTip }]);
+  assert.deepEqual(body.units, [{ track: "svc", part: "svc", root: dirs.svc, laneDir: dirs.svcLane, branch: "deliver/board", checks: body.checks, tip: head, tipDir: dirs.svcTip, tree: false }]);
   assert.deepEqual([body.branch, body.lane, body.root], ["deliver/board", dirs.lane, dirs.repo]);
   assert.equal(svcSha(dirs, "refs/heads/deliver/board"), head);
   assert.deepEqual([detachedAt(dirs.svcLane), detachedAt(dirs.svcTip)], [[head, "HEAD"], [head, "HEAD"]]);

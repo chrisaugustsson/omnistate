@@ -9,7 +9,7 @@ export const meta = {
     { title: 'Clarity', detail: 'none with args.clarity false, which the report\'s notes say; else beside the delivery, which takes the tasks in the board\'s order and waits for the check of the next one, not for the checks of those after it: one check per backlog task whose text, criteria, linked nodes or decisions changed, leaving out what the run itself writes, the links to the track\'s Operations and Tables docs and the decisions by agent, so that a human\'s decision starts a check and the run\'s own writes do not: a criterion that names a test becomes a test obligation, and one that asks for the write-back to Operations and Tables a write-back obligation, and once a task is checked its obligations come from these decisions alone; a minor gap takes its recommendation, the 3 blocking gaps of most impact go to the council and the rest take their recommendation, deferred by the cap; the council settles a question when all three members pick the same option and one quotes its source, or all three call the gap minor, or two pick the same option and one of the two quotes its source, a decision that then says 2 of 3 and names the pick of the third; what it cannot settle becomes a question on a node of the behaviour tree, with a recommendation, that blocks the task (a thread, in a track without a tree)' },
     { title: 'Deliver', detail: 'one task at a time, in the board\'s order, carried to its end, done, parked, waiting on a question or failed, before the board is listed for the next: claim, worktree, implementer (on implRetry from try 2, reading every finding by try from the board, as every agent reads its task itself, and building to the design boards the task links), files; then its review, with a verdict per criterion and every defect, from which the script decides, never judging a test obligation or the write-back; a failed review, or a failure in the lane, sends the task back for the next try, moved to the backlog and claimed in one step; after 3 failed tries the task is parked: in the backlog, not blocked, its findings open, its worktree removed and its branch story/<key> kept, no thread, and the next round\'s worktree is made on that branch again, once what an older run left registered of it is pruned or moved into place, its first implementer told to continue from the commits there; a worktree an implementer left on another branch goes back on story/<key> when it is clean, and the next implementer is told which commits to bring over; a question goes to the council first, and one it does not settle goes on a node of the behaviour tree and blocks only its own task' },
     { title: 'Lane', detail: 'one task at a time in the lane worktree <stories dir>/_lane: lane-prepare rebases story/<key> onto deliver/<slug> and checks it out, detached (a conflict or a missing worktree sends the task back with no try used, but from the third conflict of a task in a run; uncommitted changes, a rebase left in progress, an index.lock or another branch use one; trouble that is not the task\'s stops the lane); fast, stack_up and stack run there as jobs, the run\'s first stack_up after stack_reset, for what a stopped run left on the stack, and a failed one runs again on the base, after stack_reset for a stack check, where failing too stops the lane and passing uses a try; a verifier runs every criterion but the test obligations and the write-back, and compares the built screen with each design board the task links, the images design-export wrote once per run beside the boards\' tags: a part missing or extra, another order or place, other text, a missing state, a colour or a type style that is not the board\'s, but not size or position; any criterion not met or difference from a board is a finding and uses a try, but a verifier that returns blocked, for it could not open or exercise the screen or the API the criteria need for a cause outside the task\'s diff, judges nothing: the task goes back to reviewed with no try used and no finding, the lane goes on, the report\'s notes name the task and the reason, and a second task blocked so stops the lane for the rest of the run; lane-clean throws away what it left uncommitted, and lane-land moves deliver/<slug> by a compare-and-swap, makes the task done and removes its worktree and its branch story/<key>, after which a docs agent writes the task\'s changes into Operations and Tables, one write-back at a time, outside the lane; after a failure the lane goes back to the tip, and the stack, when it holds the task\'s build, is reset with stack_reset; a turn whose stack_up ran, or on a track with a test rig, ends with stack_down, where the project sets one, however it ended, so nothing runs between two tasks' },
-    { title: 'Tests', detail: 'with args.tests end, the default: none per task; once the run has ended its tasks, write-backs and clarity checks and tests-due finds no task of the track open (with now, whatever is open) and deliver/<slug> moved since the track\'s tests last landed, one author writes them for the whole track in the lane worktree, idle at the tip, and commits there; lane-clean, its check as a job, lane-clean and tests-land, which lands them by the compare-and-swap and records where they are up to; a red check or a refused landing gets the author once more, and a second failure, a defect, a question or an author that is blocked or returns nothing drops them, with a note; with off, none' },
+    { title: 'Tests', detail: 'with args.tests end, the default: none per task; once the run has ended its tasks, write-backs and clarity checks and tests-due finds no task of the track open (with now, whatever is open) and deliver/<slug> moved since the track\'s tests last landed, one author writes them for the whole track in the lane worktree, idle at the tip, and commits there; lane-clean, its check as a job, lane-clean and tests-land, which lands them by the compare-and-swap and records where they are up to; a red check or a refused landing gets the author once more, and a second failure, a defect, a question or an author that is blocked or returns nothing drops them, with a note; in a run across parts, once in each of its repositories, by an author of its own in that repository\'s lane, for what landed there; with off, none' },
     { title: 'Report', detail: 'once every clarity check and every write-back have ended, the journeys check of the tasks landed, which runs no check and is told the lane\'s last one; then finish pushes deliver/<slug> and opens or updates one pull request with gh into the branch the checkout had checked out, with the report as its text, merging nothing, or says in the report\'s second line why there is none; posts the report, with the pull request\'s address, on the Run thread: the tasks built, waiting on a question, failed (parked after their last try, with the last try\'s findings), waiting for another task and not started, the boards not compared, the pending human checks, the council\'s counts, with how many it settled by a majority of 2, the notes, the journeys and the timings; and gives the lock up' },
   ],
 }
@@ -286,11 +286,13 @@ const learn = (body) => {
 // there, in that repository's lane, on its delivery branch, with its checks;
 // one of another track in the start repository shares the start's lane,
 // branch and checks, under its own track; any other is the start track's.
+// tree: whether the story's own track has a behaviour tree, which another
+// part's track often lacks where the start track has one.
 const unitOf = (key) => {
   const t = key ? trackOf.get(key) : undefined
   const u = t ? units.find((x) => x.track === t) : undefined
-  if (u && u.tipDir) return { track: t, root: u.root, laneDir: u.laneDir, branch: u.branch, checks: u.checks }
-  return { track: t || track, root, laneDir, branch, checks, rig: rigDoc }
+  if (u && u.tipDir) return { track: t, root: u.root, laneDir: u.laneDir, branch: u.branch, checks: u.checks, tree: u.tree === true }
+  return { track: t || track, root, laneDir, branch, checks, rig: rigDoc, tree: u ? u.tree === true : tree }
 }
 let current = 'Start'
 const enter = (title) => {
@@ -1342,7 +1344,8 @@ const councilSlots = semaphore(COUNCILS)
 // For the run's report: questions the council settled, how many of those by
 // a majority of 2 to 1, and those sent to the human.
 const tally = { settled: 0, majority: 0, asked: 0 }
-// Whether the track has a behaviour tree, as start found it.
+// Whether the start track has a behaviour tree, as start found it; each unit
+// carries its own track's.
 let tree = false
 // The IDs of the track's docs Operations and Tables, as start found them.
 let how = { operations: null, tables: null }
@@ -1357,17 +1360,18 @@ const said = (q, path, fallback = '') => part(q.r, [...q.at, ...path], fallback)
 const option = (q, n) => said(q, ['options', n - 1], String(q.options[n - 1]))
 // A member's quote and its source, as the council's evidence.
 const quoted = (v) => ['"', part(v, ['quote']), '" (', part(v, ['source']), ')']
-// A question for the human: on its node of the track's behaviour tree,
-// with the options and a recommendation, blocking the story until it is
-// answered; in a track without a tree, a thread named after the story and
-// linked from it. recommendation and council: the parts of their text.
+// A question for the human: on its node of the behaviour tree of the story's
+// own track, with the options and a recommendation, blocking the story until
+// it is answered; in a track without a tree, a thread named after the story
+// and linked from it. recommendation and council: the parts of their text.
 // how, here and for the council below: phase, as for step().
 const askHuman = async (ctx, q, label, recommendation, council, { phase } = {}) => {
   const key = ctx.key
   // A track with a tree gets the question on the node it belongs to, which
   // blocks the story. A step that fails is an error of the story, with no
-  // thread to fall back on.
-  if (tree) {
+  // thread to fall back on. The tree is that of the story's track: a task of
+  // another part's track has no node on the start track's tree.
+  if (unitOf(key).tree) {
     const { question: id } = await step('question-ask', { key, node: said(q, ['node'], ''), question: said(q, ['question'], q.question), recommendation: words(...recommendation), options: list(q.r, [...q.at, 'options']), asker: q.asker, block: true }, { label: `${label}-ask`, key, phase })
     tally.asked++
     log(`${key}: asked the human "${q.question}" as question ${id} on the behaviour tree`)
@@ -2323,21 +2327,30 @@ const laneStory = async (key) => {
 // landing gets the author once more, with the reason; a second failure, a
 // defect, a question, a blocked author and one that returns nothing drop the
 // tests: the lane goes back to the tip and the report's notes say why. The
-// tasks are done whatever happens here. A run whose lane stopped writes none.
+// tasks are done whatever happens here. A repository whose lane stopped gets
+// none.
+// A run across parts does this once per repository, the start's and then
+// each other part's: what landed there is tested there, by an author of its
+// own in that repository's lane, told that unit's track, and every step goes
+// with that track, so that tests-due lists its tasks and tests-land moves its
+// branch and its tip worktree. A lane that stopped in one repository keeps
+// the tests from that one only.
 const TESTS = 'Tests'
 // why: a text, or words(...) with parts of the author's result, which the
 // report's note carries from its file; the log and the outcome read them as
 // text.
 const plainOf = (why) => (why && why[WORDS] ? why[WORDS].map((p) => (typeof p === 'string' ? p : p.value)).join('') : why)
 let trackTestsOutcome = null
+// In a run across repositories, how they ended in each one, the start's first.
+const trackTestsIn = []
 const TRACK_KEY = 'track-tests'
 const trackAuthorPrompt = (due, base, task, file, u = unitOf(null)) => `You write the lasting regression tests for the track "${u.track}", once, for all of its tasks that have landed, with a fresh context.
 
 ## Your worktree
-${laneDir}, the lane worktree, detached at ${base.slice(0, 7)}, the tip of ${u.branch}, where every task below has landed: the lane ran its checks on each, and a verifier confirmed each against its criteria by hand. Work only there: cd into it first, and run every command there. Commit your tests there, on the detached HEAD, and create, switch or check out no branch: the workflow lands your commits on ${u.branch}. You own tests; you never change production code.
+${u.laneDir}, the lane worktree, detached at ${base.slice(0, 7)}, the tip of ${u.branch}, where every task below has landed: the lane ran its checks on each, and a verifier confirmed each against its criteria by hand. Work only there: cd into it first, and run every command there. Commit your tests there, on the detached HEAD, and create, switch or check out no branch: the workflow lands your commits on ${u.branch}. You own tests; you never change production code.
 
 ## The track
-What the track changed is \`git diff ${due.from || base}..${base}\`${due.from ? '' : ' (no earlier commit is known: read the log of the branch to find where the track starts)'}. Its tasks that are done: ${due.done.join(', ')}. Read each with \`${omniAs('tests', null)} story read <key> --json\`: its title and text, its criteria (numbered from 0), its decisions (settled: test against them as if the spec said so) and its links. A decision whose choice reads "${TEST_OBLIGATION_TEXT}" names a criterion that is a test obligation: the verifier skipped it, and it is yours. Ignore the findings: they say what earlier attempts got wrong, not what a task requires. A task's criterion that a later task changed is settled by the later task: test what the code must do now.
+What the track changed is \`git diff ${due.from || base}..${base}\`${due.from ? '' : ' (no earlier commit is known: read the log of the branch to find where the track starts)'}. Its tasks that are done: ${due.done.join(', ')}. Read each with \`OMNI_RUN=${runId} OMNI_ROLE=tests OMNI_TRACK=${quote(u.track)} omni story read <key> --json\`: its title and text, its criteria (numbered from 0), its decisions (settled: test against them as if the spec said so) and its links. A decision whose choice reads "${TEST_OBLIGATION_TEXT}" names a criterion that is a test obligation: the verifier skipped it, and it is yours. Ignore the findings: they say what earlier attempts got wrong, not what a task requires. A task's criterion that a later task changed is settled by the later task: test what the code must do now.
 ${BOARD}
 ${CONVENTIONS}${TEST_POLICY}
 - Here the spec is every task above, and the tests cover the track as a whole: pick the few tests that would catch the track breaking later, across its tasks, never one test per task or per criterion. A behaviour several tasks touch is tested once.
@@ -2359,31 +2372,35 @@ Return raw structured data only.`
 const WRITE_TRACK_TESTS = 'Write the track\'s regression tests by the policy above, commit them, and return the result.'
 const fixTrackTests = (why, u = unitOf(null)) => `An earlier session committed tests in the lane worktree, and they did not land on ${u.branch}: ${why}.
 Every task has landed. Fix the tests, never the production code, so that they land: for a check that failed, read the end of its output and make the check pass. Commit the fix on the same detached HEAD, and return the result with the check.`
-const trackTests = async () => {
-  if (laneStopped) {
-    notes.push('The track\'s regression tests were not written: the lane stopped earlier in this run.')
+// u: the repository's unit, the start track's or another part's; where: how
+// the notes name the repository, nothing in a run of one.
+const trackTests = async (u, where) => {
+  // A step in another part's repository carries its unit's track.
+  const at = u.root === root ? {} : { track: u.track }
+  if (laneStops.get(u.root)) {
+    notes.push(`The track's regression tests${where} were not written: the lane${where ? ' there' : ''} stopped earlier in this run.`)
     return { outcome: 'dropped', detail: 'the lane stopped earlier in this run' }
   }
-  const due = await step('tests-due', testsMode === 'now' ? { now: true } : {})
+  const due = await step('tests-due', { ...(testsMode === 'now' ? { now: true } : {}), ...at })
   if (!due.due) {
-    notes.push(`The track's regression tests were not written in this run: ${due.why}${testsMode === 'end' && due.open.length ? '; they are written at the end of the first run after which none is open, or of a run with args.tests now' : ''}.`)
-    log(`The track's tests are not due: ${due.why}`)
+    notes.push(`The track's regression tests${where} were not written in this run: ${due.why}${testsMode === 'end' && due.open.length ? '; they are written at the end of the first run after which none is open, or of a run with args.tests now' : ''}.`)
+    log(`The track's tests${where} are not due: ${due.why}`)
     return { outcome: 'not_due', detail: due.why }
   }
-  enter(TESTS)
-  const { tip: base } = await step('lane-reset', {}, { key: TRACK_KEY })
+  if (current !== TESTS) enter(TESTS)
+  const { tip: base } = await step('lane-reset', at, { key: TRACK_KEY })
   const drop = async (why) => {
     try {
-      await step('lane-reset', {}, { key: TRACK_KEY, past: true })
+      await step('lane-reset', at, { key: TRACK_KEY, past: true })
     } catch (e) {
-      log(`The lane could not be put back at the tip after the track's tests: ${(e && e.message) || e}`)
+      log(`The lane${where} could not be put back at the tip after the track's tests: ${(e && e.message) || e}`)
     }
-    notes.push(words('The track\'s regression tests were not written: ', why && why[WORDS] ? why[WORDS] : why, /[.!?]$/.test(plainOf(why).trim()) ? '' : '.'))
-    log(`The track's tests are dropped: ${plainOf(why)}`)
+    notes.push(words(`The track's regression tests${where} were not written: `, why && why[WORDS] ? why[WORDS] : why, /[.!?]$/.test(plainOf(why).trim()) ? '' : '.'))
+    log(`The track's tests${where} are dropped: ${plainOf(why)}`)
     return { outcome: 'dropped', detail: plainOf(why) }
   }
   const author = async (task) => {
-    const r = await persist(TRACK_KEY, 'the test author', () => act('tests', (file) => trackAuthorPrompt(due, base, task, file), { label: 'tests:track', phase: TESTS, schema: TESTS_SCHEMA }))
+    const r = await persist(TRACK_KEY, 'the test author', () => act('tests', (file) => trackAuthorPrompt(due, base, task, file, u), { label: u.root === root ? 'tests:track' : `tests:track:${u.track}`, phase: TESTS, schema: TESTS_SCHEMA }))
     if (!r) return { drop: `the test author returned nothing, ${AGAIN_AFTER.length + 1} times` }
     if (r.status === 'found_defect') {
       const found = Array.isArray(r.defects) && r.defects.length ? r.defects.map((_, i) => i) : [null]
@@ -2399,32 +2416,33 @@ const trackTests = async () => {
   // again for what the check left, and tests-land. Gives landed, nothing, or
   // failed with why and the check.
   const land = async (tests, before) => {
-    await step('lane-clean', {}, { key: TRACK_KEY })
+    await step('lane-clean', at, { key: TRACK_KEY })
     const check = String(tests.check || before).trim()
-    const run = check ? await job(TRACK_KEY, 'tests', check) : null
+    const run = check ? await job(TRACK_KEY, 'tests', check, false, [], u.laneDir) : null
     if (run && !run.ok) return { failed: `their check \`${check}\` ${ended(run)}`, check }
-    const [, landing] = await steps([['lane-clean', {}], ['tests-land', { base }]], { key: TRACK_KEY })
+    const [, landing] = await steps([['lane-clean', at], ['tests-land', { base, ...at }]], { key: TRACK_KEY })
     if (landing.nothing) return { nothing: true }
     if (!landing.landed) return { failed: `they did not land: ${landing.reason}`, check }
-    tip = landing.final
+    // tip is the start repository's, as for a story's landing.
+    if (u.root === root) tip = landing.final
     return { landed: true, final: landing.final }
   }
   let written = await author(WRITE_TRACK_TESTS)
   if (written.drop) return drop(written.drop)
   let turn = await land(written.tests, '')
   if (turn.failed) {
-    log(`The track's tests did not land: ${turn.failed}; the author is asked once more`)
-    written = await author(fixTrackTests(turn.failed))
+    log(`The track's tests${where} did not land: ${turn.failed}; the author is asked once more`)
+    written = await author(fixTrackTests(turn.failed, u))
     if (written.drop) return drop(written.drop)
     const again = await land(written.tests, turn.check || '')
     turn = again.failed ? { failed: `${again.failed}, after the author was asked once more` } : again
   }
   if (turn.failed) return drop(turn.failed)
   if (turn.nothing) {
-    notes.push('The track\'s test author added no test: the existing tests already catch what it ranked.')
+    notes.push(`The track's test author${where} added no test: the existing tests already catch what it ranked.`)
     return { outcome: 'none' }
   }
-  log(`The track's regression tests landed on ${branch} at ${turn.final.slice(0, 7)}`)
+  log(`The track's regression tests landed on ${u.branch}${where} at ${turn.final.slice(0, 7)}`)
   return { outcome: 'landed', tests: (written.tests.added || []).length }
 }
 
@@ -2634,14 +2652,22 @@ try {
   }
   await Promise.all([...clarityRuns, ...docsRuns])
   // No branch: a setup run whose setup task did not land has nothing to test.
-  // An error drops the tests.
+  // Once per repository of the run: the start's, then each other part's. In
+  // a run with several, the notes name each by its folder, as the report
+  // does. An error drops the tests of the repository it came in.
   if (testsMode === 'end' || testsMode === 'now') {
-    if (branch) trackTestsOutcome = await trackTests().catch((e) => {
-      if (e && e.atCap) capped = true
-      const why = e && e.atCap ? `the run reached its agent cap of ${HARD_CAP}` : `their writing stopped on an error: ${(e && e.message) || e}`
-      notes.push(`The track's regression tests were not written: ${why}.`)
-      return { outcome: 'dropped', detail: why }
-    })
+    const repos = [unitOf(null), ...units.filter((x, i) => x.tipDir && units.findIndex((y) => y.root === x.root) === i)]
+    if (branch) for (const u of repos) {
+      const where = repos.length > 1 ? ` in ${u.root.split('/').pop()}` : ''
+      const o = await trackTests(u, where).catch((e) => {
+        if (e && e.atCap) capped = true
+        const why = e && e.atCap ? `the run reached its agent cap of ${HARD_CAP}` : `their writing stopped on an error: ${(e && e.message) || e}`
+        notes.push(`The track's regression tests${where} were not written: ${why}.`)
+        return { outcome: 'dropped', detail: why }
+      })
+      if (u.root === root) trackTestsOutcome = o
+      trackTestsIn.push({ root: u.root, ...o })
+    }
   } else if (testsMode === 'off') notes.push('No regression tests were written in this run (args.tests off).')
   enter('Report')
   journeyLines = await journeys()
@@ -2674,8 +2700,11 @@ return {
   clarity,
   outcomes,
   // How the track's tests ended, with args.tests end or now: landed, none,
-  // not_due or dropped, with why; null with off.
+  // not_due or dropped, with why; null with off. In a run across
+  // repositories this is the start repository's, and trackTestsIn has each
+  // repository's with its root, the start's first.
   trackTests: trackTestsOutcome,
+  ...(trackTestsIn.length > 1 ? { trackTestsIn } : {}),
   // How the write-back of each story landed in this run ended: the docs
   // agent's status, or none.
   docs: docsOutcomes,

@@ -3148,6 +3148,62 @@ test("a run whose task waits on a task of another part's track builds that task 
   assert.deepEqual([existsSync(join(dirs.repo, ".omni", "run.lock")), existsSync(join(dirs.svc, ".omni", "run.lock"))], [false, false]);
 });
 
+test("a run after one that landed the task of another part's track and parked the task that waits on it keeps that part's repository in the run, with nothing to build there: its checks get OMNI_PART_<PART>_ROOT, the tip worktree at what landed, its verifier is told the other part's landed code, and finish covers both repositories", { timeout: 180000 }, async (t) => {
+  const dirs = scratch(t, [story("US-1", { track: "svc" }), story("US-2", { track: "board", blocked_by: ["US-1"] })], [], {}, { svc: true });
+  const svcTip = join(dirs.root, "svc-stories", "_tip");
+  const seen = join(dirs.root, "part-root.txt");
+
+  // US-1 lands in svc; the implementer of US-2 is blocked, which parks it after its one try.
+  const first = await deliver(dirs, { tries: 1 }, { "impl:US-2": [{ status: "blocked", summary: "The page has no route yet." }] });
+  const landed = git(dirs.svc, "rev-parse", "deliver/board").trim();
+  const again = await deliver(dirs, { tries: 1, checks: { stack_up: `printf '%s' "$OMNI_PART_SVC_ROOT" > '${seen}'` } });
+
+  assert.deepEqual([first.error, again.error], [null, null]);
+  assert.deepEqual([first.result.landed, first.result.parked, again.result.landed], [["US-1"], ["US-2"], ["US-2"]]);
+  assert.equal(readFileSync(seen, "utf8"), svcTip);
+  assert.deepEqual([git(svcTip, "rev-parse", "HEAD").trim(), git(dirs.svc, "log", "-1", "--format=%s", landed).trim()], [landed, "feat: US-1.txt"]);
+  const [verify] = agentsOf(again.calls, "verify:US-2");
+  assert.ok(verify.prompt.includes(`the part svc, on the track "svc", is landed in ${svcTip}, the tip worktree of its repository`), verify.prompt);
+  assert.deepEqual(again.result.prs.map((p) => p.root), [dirs.repo, dirs.svc]);
+  assert.deepEqual(JSON.parse(readFileSync(join(dirs.repo, ".omni", "runs", again.result.run, "run.json"), "utf8")).units.svc.needs, []);
+  assert.deepEqual(stepsOf(again.calls).filter((s) => s.fields.track !== undefined), []);
+  assert.deepEqual([existsSync(join(dirs.repo, ".omni", "run.lock")), existsSync(join(dirs.svc, ".omni", "run.lock"))], [false, false]);
+});
+
+test("a run after one that landed both the task of another part's track and the task that waited on it still keeps that part's repository in the run for a task of its track that waits on nothing: its stack_up gets OMNI_PART_<PART>_ROOT, the tip worktree at what landed, and finish covers both repositories", { timeout: 180000 }, async (t) => {
+  const dirs = scratch(t, [story("US-1", { track: "svc" }), story("US-2", { track: "board", blocked_by: ["US-1"] }), story("US-3", { track: "board" })], [], {}, { svc: true });
+  const svcTip = join(dirs.root, "svc-stories", "_tip");
+  const seen = join(dirs.root, "part-root.txt");
+
+  // US-1 lands in svc and US-2 in app; the implementer of US-3 is blocked, which parks it after its one try.
+  const first = await deliver(dirs, { tries: 1 }, { "impl:US-3": [{ status: "blocked", summary: "The page has no route yet." }] });
+  const landed = git(dirs.svc, "rev-parse", "deliver/board").trim();
+  const again = await deliver(dirs, { tries: 1, checks: { stack_up: `printf '%s' "$OMNI_PART_SVC_ROOT" > '${seen}'` } });
+
+  assert.deepEqual([first.error, again.error], [null, null]);
+  assert.deepEqual([[...first.result.landed].sort(), first.result.parked, again.result.landed], [["US-1", "US-2"], ["US-3"], ["US-3"]]);
+  assert.equal(readFileSync(seen, "utf8"), svcTip);
+  assert.equal(git(svcTip, "rev-parse", "HEAD").trim(), landed);
+  assert.deepEqual(again.result.prs.map((p) => p.root), [dirs.repo, dirs.svc]);
+  assert.deepEqual(JSON.parse(readFileSync(join(dirs.repo, ".omni", "runs", again.result.run, "run.json"), "utf8")).units.svc.needs, []);
+});
+
+test("a question the council does not settle about a task of another part's track, a track with no behaviour tree in a run whose start track has one, opens a thread on that task's track: the task is blocked and waits on the thread, and nothing is asked on the start track's tree", { timeout: 120000 }, async (t) => {
+  const onBoard = { behaviour: { nodes: [{ id: "root", path: "", track: "board" }], questions: [] } };
+  const dirs = scratch(t, [story("US-1", { track: "svc" }), story("US-2", { track: "board", blocked_by: ["US-1"] })], [], onBoard, { svc: true });
+  const roles = { "impl:US-1": [{ status: "needs_decision", summary: "Stopped.", question: "Which status answers an empty list?", options: ["200", "204"], recommendation: "204" }] };
+
+  const { result, error } = await deliver(dirs, {}, roles);
+
+  assert.equal(error, null);
+  const [asked] = questions(dirs);
+  assert.deepEqual(result.outcomes, [{ key: "US-1", outcome: "waiting", thread: asked && asked.id }]);
+  assert.deepEqual([questions(dirs).length, asked.title, asked.track], [1, "US-1: Which status answers an empty list?", "svc"]);
+  assert.match(asked.posts[0].body, /\nAsked by the implementer\.\n[\s\S]*\nRecommendation: 204 \(the recommendation of the implementer\)\n$/);
+  assert.deepEqual([dirs.story("US-1").blocked, dirs.story("US-1").links, dirs.state().behaviour.questions], [true, [{ thread_id: asked.id, label: "question" }], []]);
+  assert.deepEqual(result.waiting, ["US-1"]);
+});
+
 test("with args.tests end, the default, no test author runs per task, and a run after which no task of the track is open writes the track's tests once: in the lane worktree at the tip, by an author on opus in the phase Tests told of every done task; its check runs as a job in the lane, they land on deliver/<slug> after the tasks, the report names them, and a later run with nothing new writes none", { timeout: 180000 }, async (t) => {
   const dirs = scratch(t, [story("US-1"), story("US-2")]);
   const lane = laneOf(dirs);
@@ -3188,6 +3244,40 @@ test("with args.tests end, the default, no test author runs per task, and a run 
   assert.equal(again.error, null);
   assert.equal(agentsOf(again.calls, "tests:track").length, 0);
   assert.deepEqual(again.result.trackTests, { outcome: "not_due", detail: `the track's tests are up to date at ${tip.slice(0, 7)}` });
+});
+
+test("with args.tests end, a run that landed a task of another part's track writes the track's tests once in each repository: those of the other part's task by an author of their own in that part's repository, told its track and its done task, at work in its lane, whose check runs there and whose commit lands on its deliver/<slug>, which its tip worktree follows; the result and the report name each repository", { timeout: 180000 }, async (t) => {
+  const dirs = scratch(t, [story("US-1", { track: "svc" }), story("US-2", { track: "board", blocked_by: ["US-1"] })], [], {}, { svc: true });
+  const svcStories = join(dirs.root, "svc-stories");
+  const svcLane = join(svcStories, "_lane");
+  const lane = laneOf(dirs);
+  const writes = (dir, file) => async (call, serial) => {
+    await serial(() => commit(dir, file));
+    return authored({ check: `test -f ${file}`, added: [{ test: file, file, risk: "", overlapCheck: "", sensitivity: "" }] });
+  };
+  const svcHead = git(dirs.svc, "rev-parse", "HEAD").trim();
+
+  const { result, error, calls } = await deliver(dirs, { tests: undefined }, { "tests:track": [writes(lane, "app.test")], "tests:track:svc": [writes(svcLane, "api/svc.test")] });
+
+  assert.equal(error, null);
+  assert.deepEqual(result.landed, ["US-1", "US-2"]);
+  assert.deepEqual(calls.filter((c) => c.label.startsWith("tests:")).map((c) => c.label), ["tests:track", "tests:track:svc"]);
+  const [, author] = calls.filter((c) => c.label.startsWith("tests:"));
+  const svcTip = git(dirs.svc, "rev-parse", "refs/heads/deliver/board").trim();
+  const landed = git(dirs.svc, "rev-parse", `${svcTip}~1`).trim();
+  assert.deepEqual(git(dirs.svc, "log", "--format=%s", `${svcHead}..${svcTip}`).trim().split("\n"), ["feat: api/svc.test", "feat: US-1.txt"]);
+  assert.deepEqual([git(dirs.svc, "rev-parse", "refs/omni/tests/board").trim(), git(join(svcStories, "_tip"), "rev-parse", "HEAD").trim(), git(svcLane, "rev-parse", "HEAD").trim()], [svcTip, svcTip, svcTip]);
+  assert.ok(author.prompt.startsWith('You write the lasting regression tests for the track "svc", once'), author.prompt);
+  assert.ok(author.prompt.includes(`\n## Your worktree\n${svcLane}, the lane worktree, detached at ${landed.slice(0, 7)}, the tip of deliver/board`), author.prompt);
+  assert.ok(author.prompt.includes(`What the track changed is \`git diff ${svcHead}..${landed}\`. Its tasks that are done: US-1. Read each with \`OMNI_RUN=${result.run} OMNI_ROLE=tests OMNI_TRACK='svc' omni story read <key> --json\``), author.prompt);
+  assert.deepEqual(jobsOf(dirs, result.run).filter((j) => j.name === "tests"), [{ name: "tests", key: "track-tests", cmd: "test -f app.test", cwd: lane }, { name: "tests", key: "track-tests", cmd: "test -f api/svc.test", cwd: svcLane }]);
+  assert.deepEqual(["tests-due", "lane-reset", "lane-clean", "tests-land"].map((name) => [...new Set(stepsNamed(calls, name).filter((s) => s.label.endsWith(name === "tests-due" ? ":tests-due" : ":track-tests")).map((s) => s.fields.track))]), [[undefined, "svc"], [undefined, "svc"], [undefined, "svc"], [undefined, "svc"]]);
+  // The start repository's tests are its own, and the result has both.
+  assert.deepEqual(git(dirs.repo, "log", "-2", "--format=%s", "refs/heads/deliver/board").trim().split("\n"), ["feat: app.test", "feat: US-2.txt"]);
+  assert.deepEqual([result.tip, result.trackTests], [git(dirs.repo, "rev-parse", "refs/heads/deliver/board").trim(), { outcome: "landed", tests: 1 }]);
+  assert.deepEqual(result.trackTestsIn, [{ root: dirs.repo, outcome: "landed", tests: 1 }, { root: dirs.svc, outcome: "landed", tests: 1 }]);
+  const report = readFileSync(result.report, "utf8");
+  assert.ok(report.includes(`\n- The track's tests: in app: ${result.tip.slice(0, 7)} feat: app.test\n- The track's tests: in svc: ${svcTip.slice(0, 7)} feat: api/svc.test\n`), report);
 });
 
 test("with args.tests end, a run that leaves a task of the track open writes no tests and says when they will be; with now, the same run writes them for what is done", { timeout: 180000 }, async (t) => {

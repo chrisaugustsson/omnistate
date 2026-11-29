@@ -331,6 +331,9 @@ once, for the whole feature:
   reason. A second failure, a defect, a question, a blocked author and one
   that returns nothing drop the tests: the lane goes back to the tip, the
   stories stay done, and the notes say why.
+- A repository whose lane stopped earlier in the run gets none, which the
+  notes say. In a run across parts all of this happens once per repository
+  (see A slice across parts).
 
 What sends a story back:
 
@@ -425,6 +428,25 @@ part's repository.
   outside a git checkout, stops the start before any work, with the command
   to run: `omni link <project> --part <part>=<path>`. A track whose tasks wait
   on no other track has no units, and its run is as described above.
+- **A unit with nothing to build.** A blocker that is done is not built
+  again, but its track stays a unit, with no task to build, while its
+  repository, one other than the start's, has commits on `deliver/<slug>`
+  that the branch checked out there lacks: what an earlier run landed there
+  and nobody has merged yet. So when one run lands the other part's task and
+  leaves the start track's task parked or waiting on a question, the next
+  run still takes that repository's lock, puts its tip worktree at the
+  landed code, gives its checks the `OMNI_PART_*` variables, tells its
+  verifier, and updates that repository's pull request. While a task of the
+  start track is open, `start` looks for such blockers on every task of the
+  track that is not cancelled, its done ones too, and on through the done
+  blockers a done blocker had itself: the task that waited on the other part
+  may have landed too, and a later task, which waits on nothing, is still
+  tested against that part's landed code, as is one whose blocker was built
+  on a third part's. Once that work is merged into the checked-out branch,
+  the track is no unit any more. Nothing is built for such a unit, so a part
+  of one with no folder linked here is left out, and the start goes on. A
+  track none of whose tasks has a blocker on another track asks the board
+  nothing more.
 - **Repositories.** Each repository of a unit other than the start's gets what
   the start's gets: the lock, under the same run, `.omni/` excluded, its
   stories folder beside it, `deliver/<slug>` with the slug of the start track,
@@ -454,6 +476,24 @@ part's repository.
   worktrees. The write-back of a unit's task goes into the start track's
   `Operations` and `Tables`, whose how covers the whole change, from the diff
   in the task's repository.
+- **Questions.** `start` lists the behaviour tree of each unit's track as
+  well as the start track's. A question about a unit's task goes on its own
+  track's tree, and opens a thread when that track has none, whatever the
+  start track has (see Questions).
+- **The track's tests** are written once per repository of the run: the
+  start's, then each other one's, by an author of its own in that
+  repository's lane. `tests-due` and `tests-land` go with the unit's track,
+  the first one's where several share the repository: they are due by that
+  track's tasks and by what moved on that repository's `deliver/<slug>` since
+  `refs/omni/tests/<slug>` there, the author is told that track's done tasks
+  and reads them with `OMNI_TRACK` set to it, and a landing moves that
+  repository's tip worktree. So the test obligations of a task that landed in
+  another repository reach an author there. A lane that stopped in one
+  repository keeps the tests from that one only. The notes name the
+  repository of each one whose tests were not written, the report's Built
+  list has a line of tests per repository, and the run's result has
+  `trackTestsIn`, each repository's outcome with its root, the start's
+  first, beside `trackTests`, the start repository's.
 - **Finish** pushes and opens a pull request in each repository whose
   `deliver/<slug>` holds something its base lacks, each titled with the start
   track and with the report as its text. The report's second line lists them
@@ -526,6 +566,9 @@ human, and only its own task waits:
 - A feature without a behaviour tree has no node to ask on: there the
   question opens a thread linked from the task, which blocks it, and the
   thread's conclusion is the answer.
+- In a run across parts the tree is that of the task's own track, which
+  `start` lists for each unit: a task of another part's track that has no
+  tree gets a thread, also when the start track has one.
 
 A clarity check sends at most 3 blocking questions; an implementer or a
 reviewer gets at most 3 questions settled by the council in

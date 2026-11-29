@@ -24,6 +24,7 @@
 // a node is named by its id, its path, or `.` for the one whose path is "", and a
 // node or question the state lacks is the CLI's not_found (exit 1). `ask` adds an
 // open question asked by the agent OMNI_RUN and OMNI_ROLE name, and prints its ID.
+// A node with a `track` is in that track's tree only, as a story with one is.
 // `doc list` prints the state's docList and `link` its link, which fails as the CLI
 // does in a folder that is not linked. The track's export writes a .png and a .tags
 // per entry of the state's boards, named as the CLI names them:
@@ -118,7 +119,7 @@ const partId = (name) => `part-${name}`;
 const trackId = (name) => `track-${name}`;
 // The node `given` names: by its id, its path, or `.` for the one whose path is "".
 const node = (given) => {
-  const n = (state.behaviour?.nodes || []).find((x) => x.id === given || x.path === (given === "." ? "" : given));
+  const n = (state.behaviour?.nodes || []).filter(inTrack).find((x) => x.id === given || x.path === (given === "." ? "" : given));
   if (!n) {
     save();
     process.stderr.write(`not_found: no node ${given} in this track\n`);
@@ -209,7 +210,7 @@ if (noun === "--help") {
   save();
 } else if (noun === "behaviour" && verb === "list") {
   save();
-  out(JSON.stringify({ nodes: state.behaviour?.nodes ?? [] }));
+  out(JSON.stringify({ nodes: (state.behaviour?.nodes ?? []).filter(inTrack) }));
 } else if (noun === "behaviour" && verb === "read") {
   const n = node(target);
   save();

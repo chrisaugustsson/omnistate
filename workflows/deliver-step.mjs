@@ -103,12 +103,24 @@
 //   track's part (omni track list, omni part list) and that part's folder
 //   (omni part where), whose git checkout is the unit's repository. A part
 //   with no folder linked here, or one outside a git checkout, stops the
-//   start with the omni link command to run. Each repository other than the
+//   start with the omni link command to run. A blocker on another track that
+//   is done keeps that track as a unit with nothing to build (needs empty)
+//   while its repository, one other than the root's, has commits on
+//   deliver/<slug> that the branch checked out there lacks, the work an
+//   earlier run landed there and nobody merged yet: the run's checks still
+//   get that landed code, and finish its pull request. That goes for the
+//   done blockers of every task of the track, its done ones too, while one
+//   of its tasks is open, and for those a done blocker had itself, on a
+//   third track. Such a unit whose part's repository cannot be found here is
+//   left out, and stops no start. A track none of whose tasks has a blocker
+//   on another track asks omni nothing more.
+//   Each repository other than the
 //   root's gets what the root's does: its lock under the run's id, .omni/
 //   excluded, its stories folder, deliver/<slug of the start track>, its
 //   lane and its checks; and a tip worktree, <stories dir>/_tip, detached at
 //   that branch's tip. The body then has units ([{track, part, root, laneDir,
-//   branch, checks, tip, tipDir}]), and run.json slug and units ({[track]:
+//   branch, checks, tip, tipDir, tree}], tree whether that track has a
+//   behaviour tree of its own), and run.json slug and units ({[track]:
 //   {part, root, partDir, needs, checks, tip, base}}, needs the keys of the
 //   tasks the run builds there, base the branch checked out in that
 //   repository); a run of one track has neither
@@ -230,11 +242,15 @@
 //   landed commit, and run.json's landing names the track and the repository
 // - tests-due {now?}: due, from, tip, done, open, why; whether the track's
 //   tests, written once at its end, are due: no task of the track open (or
-//   now), and deliver/<slug> moved since refs/omni/tests/<slug>
+//   now), and deliver/<slug> moved since refs/omni/tests/<slug>. With a
+//   unit's track, the tasks are that track's, and the branch and the ref
+//   those of its repository
 // - tests-land {base}: landed, base, final, files, or landed false with
 //   reason, or nothing; the commits the track's test author made in the lane
 //   worktree land by the compare-and-swap from base, and
-//   refs/omni/tests/<slug> moves to what landed (to base, with nothing)
+//   refs/omni/tests/<slug> moves to what landed (to base, with nothing).
+//   In a repository other than the run root's, the tip worktree moves to
+//   what landed, and run.json's landing names the repository
 // - finish {report: {outcomes: [{key, outcome, detail?}], council: {settled,
 //   majority, asked}, journeys?: [line], notes?: [line], uncompared?: [{key,
 //   boards, reason}]}}: thread, posted, report, stopped, pr ({url, created}
@@ -875,23 +891,37 @@ const partEnv = (runRoot, info) => {
   return env
 }
 // The foreign units of a start track: a breadth-first walk over the blockers
-// of its open tasks, across tracks, following only those not done or
-// cancelled; then each unit's part (omni track list, omni part list) and its
-// folder (omni part where), whose git checkout is the unit's root. A part
-// with no folder linked here, or one outside a git checkout, stops the start
-// (refused set on the error). None, and no omni call besides the list the
-// start has, for a track whose tasks wait on no other track.
+// of its tasks, across tracks. An open task's open blockers are built: their
+// keys are their unit's needs, and the walk goes on through them. A blocker
+// that is done is built already: its track is a unit with nothing more to
+// build for it, kept only while what an earlier run landed for it waits to
+// be merged (see below), and the walk goes on through it, to the done
+// blockers it had on a third track. The start track's done tasks are walked
+// for that too: the task that waited on the other part may have landed while
+// a later one, which waits on nothing, is still open, and its checks run
+// that part's landed code all the same. A start track with no open task
+// keeps no unit: its run builds nothing. Then each unit's part (omni track
+// list, omni part list) and its folder (omni part where), whose git checkout
+// is the unit's root. A part with no folder linked here, or one outside a
+// git checkout, stops the start (refused set on the error). None, and no
+// omni call besides the list the start has, for a track none of whose tasks
+// has a blocker on another track.
 const unitsOf = (b, stories) => {
   const lists = new Map([[b.track, stories]])
   const needs = new Map()
-  const queue = stories.filter((s) => openStatus(s.status))
+  // The done blockers the walk went through, each once.
+  const passed = new Set()
+  const queue = stories.some((s) => openStatus(s.status)) ? stories.filter((s) => s.status !== 'cancelled') : []
   while (queue.length) {
     const s = queue.shift()
     for (const k of s.blockers || []) {
-      if (!k || k.blocker_dropped || !openStatus(k.status) || !k.track_name || k.track_name === b.track) continue
+      if (!k || k.blocker_dropped || k.status === 'cancelled' || !k.track_name || k.track_name === b.track) continue
       const keys = needs.get(k.track_name) || []
-      if (keys.includes(k.key)) continue
-      needs.set(k.track_name, [...keys, k.key])
+      const done = k.status === 'done'
+      // An open blocker of a done task is nobody's to wait for.
+      if (done ? passed.has(`${k.track_name} ${k.key}`) : !openStatus(s.status) || keys.includes(k.key)) continue
+      if (done) passed.add(`${k.track_name} ${k.key}`)
+      needs.set(k.track_name, done ? keys : [...keys, k.key])
       if (!lists.has(k.track_name)) lists.set(k.track_name, boardOf(b.root, b.runId, k.track_name).listStories())
       const found = lists.get(k.track_name).find((x) => x.key === k.key)
       if (found) queue.push(found)
@@ -909,7 +939,7 @@ const unitsOf = (b, stories) => {
     return part ? part.name : null
   }
   const link = (part) => `omni link <project> --part ${part}=<path>`
-  return [...needs].map(([track, keys]) => {
+  const unitOf = ([track, keys]) => {
     const part = partOf(track)
     if (!part) throw refused(`the track ${track}, whose ${keys.join(', ')} the track ${b.track} waits on, has no part, so the run cannot tell which repository builds it: give the track its part, then start again`)
     let where
@@ -922,6 +952,24 @@ const unitsOf = (b, stories) => {
     const top = (tryRun('git', ['-C', String(where.path), 'rev-parse', '--show-toplevel']) || '').trim()
     if (!top || !hasRepo(top)) throw refused(`${where.path}, the folder of the part ${part} of the track ${track}, is not in a git checkout with a commit: run ${link(part)} with the part's folder in its checkout, then start again`)
     return { track, part, root: real(top), partDir: path.relative(real(top), real(String(where.path))), needs: keys }
+  }
+  // A track with nothing to build, reached only through blockers that are
+  // done, is a unit while its repository, one of its own, has commits on
+  // deliver/<slug> that the branch checked out there lacks: an earlier run
+  // landed them, they are not merged yet, and the start track's open tasks
+  // are tested against them. Its part needs no folder here: one that cannot
+  // be found is left out, and stops no start. So a project in one repository
+  // gets no unit from a done blocker, whatever its tracks.
+  return [...needs].flatMap((entry) => {
+    if (entry[1].length) return [unitOf(entry)]
+    try {
+      const unit = unitOf(entry)
+      const ahead = (tryRun('git', ['-C', unit.root, 'rev-list', '--count', `HEAD..refs/heads/${b.branch}`]) || '0').trim()
+      return unit.root === real(b.root) || ahead === '0' ? [] : [unit]
+    } catch (e) {
+      if (e.refused) return []
+      throw e
+    }
   })
 }
 
@@ -2386,7 +2434,7 @@ const STEPS = {
     }
     b.git(['update-ref', testsRefOf(b), final])
     if (b.foreign) tipAt(b, final)
-    updateRun(b.runRoot, b.runId, (info) => ({ ...info, landed: [...(info.landed || []).filter((l) => l.final !== final), { key: TRACK_TESTS, base: p.base, final, tests: true }] }))
+    updateRun(b.runRoot, b.runId, (info) => ({ ...info, landed: [...(info.landed || []).filter((l) => l.final !== final), { key: TRACK_TESTS, base: p.base, final, tests: true, ...(b.foreign ? { root: b.root } : {}) }] }))
     const files = b.git(['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', p.base, final]).split('\0').filter(Boolean)
     return { landed: true, base: p.base, final, files: files.length }
   })(),
@@ -2579,16 +2627,20 @@ const startRun = (b, log, setupTask = null, ctx = {}) => {
     }
     repoOf.units.push(unit)
   }
-  // Whether the track has a behaviour tree, which decides where a question
-  // for the human goes. A list that fails counts as no tree, with the error
-  // in the log.
-  let tree = false
-  try {
-    const listed = JSON.parse(b.omni(['behaviour', 'list', '--json']))
-    tree = Array.isArray(listed && listed.nodes) && listed.nodes.length > 0
-  } catch (e) {
-    log.push(`The behaviour tree could not be listed, so questions go to threads: ${failure(e)}`)
+  // Whether a track has a behaviour tree, which decides where a question for
+  // the human about one of its tasks goes: the start track's, and below each
+  // unit's own, since another part's track often has none. A list that fails
+  // counts as no tree, with the error in the log.
+  const treeOf = (board) => {
+    try {
+      const listed = JSON.parse(board.omni(['behaviour', 'list', '--json']))
+      return Array.isArray(listed && listed.nodes) && listed.nodes.length > 0
+    } catch (e) {
+      log.push(`The behaviour tree${board === b ? '' : ` of the track ${board.track}`} could not be listed, so ${board === b ? '' : 'its '}questions go to threads: ${failure(e)}`)
+      return false
+    }
   }
+  const tree = treeOf(b)
   // The track's how, which a landed task's docs agent writes back to: the
   // IDs of its docs Operations (pillar architecture) and Tables (pillar db),
   // or null. A list that fails counts as neither, with the error in the log.
@@ -2656,7 +2708,7 @@ const startRun = (b, log, setupTask = null, ctx = {}) => {
     const board = r ? r.board : b
     // A unit in the run root's repository shares its lane and branch, which a setup run has not made yet.
     const shared = !r && !repo
-    return { track: unit.track, part: unit.part, root: unit.root, laneDir: shared ? null : board.lane, branch: shared ? null : board.branch, checks: r ? r.plan.checks : repo ? repo.checks : checksOf({}), tip: r ? r.tip : tip, tipDir: r ? board.tipDir : null }
+    return { track: unit.track, part: unit.part, root: unit.root, laneDir: shared ? null : board.lane, branch: shared ? null : board.branch, checks: r ? r.plan.checks : repo ? repo.checks : checksOf({}), tip: r ? r.tip : tip, tipDir: r ? board.tipDir : null, tree: treeOf(unitBoard(b, unit)) }
   })
   if (units.length) ctx.units = Object.fromEntries(units.map((unit, i) => [unit.track, { part: unit.part, root: unit.root, partDir: unit.partDir, needs: unit.needs, checks: unitBody[i].checks, tip: unitBody[i].tip, base: baseOf(unit.root) }]))
   const counts = {}
