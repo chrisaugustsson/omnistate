@@ -236,11 +236,8 @@
 //   outcome but ready has a reason, and is the task's to fix. A clean folder
 //   with a detached HEAD at a commit of deliver/<slug> goes back on the
 //   branch first. Refused for a key that is not the task open in the folder
-// - work-base {}: base; the delivery folder detached at the landed commit,
-//   for a check on the code without the task; refused with uncommitted
-//   changes
 // - work-back {}: head; the delivery folder on deliver/<slug> again, without
-//   what the check left in it
+//   what was left uncommitted in it while its HEAD was detached
 // - work-clean {to?}: discarded and count, what it threw away, commits, how
 //   many it took off the branch, and head: the delivery folder at to, its
 //   own HEAD when left out, which must descend from the landed commit, on
@@ -1124,7 +1121,10 @@ const reportText = (b, info, report) => {
   const failedLines = parked.map((s) => {
     const { findings } = findingsOf(s)
     const last = findings.length ? findings[findings.length - 1].findings : []
-    return [`${named(s.key)}: parked after ${tries} tries`, ...last.map((f) => `  - ${cut(f.text.replace(/\s+/g, ' ').trim(), 300)}`)].join('\n')
+    // A failed check's evidence is a command's output, which can print a
+    // secret: the report, which becomes a pull request's text, names the
+    // check, and the evidence stays on the board.
+    return [`${named(s.key)}: parked after ${tries} tries`, ...last.map((f) => `  - ${cut(f.text.replace(/(The check `[^`]*` failed):[\s\S]*$/, '$1').replace(/\s+/g, ' ').trim(), 300)}`)].join('\n')
   })
   for (const o of list(report.outcomes)) {
     if (!o.key || o.outcome !== 'failed' || listed.has(o.key)) continue
@@ -1838,8 +1838,7 @@ const STEPS = {
   // commit: a landed commit was amended or reset away, and what lands must
   // hold everything that landed before. empty: no commit since the task
   // started. It writes in one case: a clean folder with a detached HEAD at a
-  // commit of deliver/<slug>, as work-base leaves it, goes back on the
-  // branch, and is judged there.
+  // commit of deliver/<slug> goes back on the branch, and is judged there.
   'task-ready': (b, p) => missing(p, 'key') || noWork(b) || (() => {
     const dir = workOf(b)
     const ref = `refs/heads/${b.branch}`
@@ -1871,22 +1870,11 @@ const STEPS = {
     return outcome('ready', { head: at })
   })(),
 
-  // For running a check once more on the code without the task: work-base
-  // detaches the delivery folder at the landed commit, and work-back puts it
-  // on deliver/<slug> again. work-base refuses uncommitted changes, which a
-  // checkout could lose or carry along. So what work-back finds uncommitted
-  // in a detached folder is what the check left there, not the task's: it is
-  // thrown away first, since a file the check wrote can stop the checkout,
+  // Puts a delivery folder left with a detached HEAD, as a verifier can
+  // leave it, on deliver/<slug> again. What is uncommitted in a detached
+  // folder is thrown away first, since such a file can stop the checkout,
   // and work-clean acts only on the branch. A folder that is on the branch
   // already stays as it is.
-  'work-base': (b) => noWork(b) || (() => {
-    const dir = workOf(b)
-    const files = changedFiles(dir)
-    if (files.length) return { ok: false, error: `${dir} has ${uncommitted(files)}, which a checkout of the landed commit would lose or carry along` }
-    const base = landedOf(b)
-    b.git(['-C', dir, 'checkout', '-q', '--detach', base])
-    return { base }
-  })(),
   'work-back': (b) => noWork(b) || (() => {
     const dir = workOf(b)
     if (!headRef(dir)) cleanTree(b, dir)
@@ -1959,8 +1947,8 @@ const STEPS = {
   // and stay on the branch.
   // What was uncommitted is thrown away, as park throws it away. The commits
   // are those of the folder's HEAD, or of the branch where HEAD has none, as
-  // in a folder work-base left detached. What would stop the reset goes
-  // first: an index.lock a stopped command left, a rebase in progress, whose
+  // in a folder left detached at the landed commit. What would stop the reset
+  // goes first: an index.lock a stopped command left, a rebase in progress, whose
   // abort gives the task's commits back, and a cherry-pick in progress,
   // which keeps what it picked. Safe to repeat: after the reset neither HEAD
   // nor the branch is past the base, so story/<key> stays where the first
@@ -2110,7 +2098,7 @@ const STEPS = {
 }
 // The steps whose bodies are recorded under their opId, so that a repeat does
 // not write twice. The others only read, or wait: a repeat runs them again.
-const WRITES = new Set(['claim', 'rework', 'release', 'move', 'block', 'unblock', 'finding', 'decision', 'obligations', 'files', 'thread-open', 'question-ask', 'park', 'unblock-pass', 'retry-pass', 'clarity-record', 'task-open', 'task-ready', 'work-base', 'work-back', 'work-clean', 'task-land', 'task-shelve', 'tests-land', 'design-export', 'setup-check', 'setup-land', 'repo-open', 'finish'])
+const WRITES = new Set(['claim', 'rework', 'release', 'move', 'block', 'unblock', 'finding', 'decision', 'obligations', 'files', 'thread-open', 'question-ask', 'park', 'unblock-pass', 'retry-pass', 'clarity-record', 'task-open', 'task-ready', 'work-back', 'work-clean', 'task-land', 'task-shelve', 'tests-land', 'design-export', 'setup-check', 'setup-land', 'repo-open', 'finish'])
 
 // ---- start: the lock, reconcile, the deliver branch ------------------------
 // A start repeated by a retried courier comes within minutes of the first.

@@ -114,10 +114,6 @@ function story(key, fields = {}) {
   return { key, title: `Story ${key}`, text: "", criteria: [], status: "backlog", blocked: false, holder: null, version: 1, decisions: [], links: [], blocked_by: [], files_planned: [], ...fields };
 }
 
-// A story that stays blocked: another that waits on it is clarity-checked but
-// never picked, which keeps a clarity test out of delivery.
-const blocker = () => story("US-9", { blocked: true });
-
 // ---- the fake runtime --------------------------------------------------------------
 
 const lineAfter = (text, marker) => {
@@ -483,7 +479,7 @@ test("a courier is a haiku agent at low effort with the schema {exitCode, output
   const list = join(dirs.repo, ".omni", "runs", result.run, "in", "list-1.json");
   assert.deepEqual([fileIn(couriers[2].prompt), payloadIn(couriers[2].prompt), commandIn(couriers[2].prompt)], [list, '{"opId":"list-1"}', `node ${helper} list --run ${result.run} --payload ${list} --hash ${fnv1a('{"opId":"list-1"}')}`]);
   assert.deepEqual([result.track, result.branch, JSON.parse(readFileSync(join(dirs.repo, ".omni", "runs", result.run, "run.json"), "utf8")).track], ["Bob's board", "deliver/bob-s-board", "Bob's board"]);
-  assert.deepEqual(phases, ["Start", "Unblock", "Clarity", "Deliver", "Report"]);
+  assert.deepEqual(phases, ["Start", "Unblock", "Deliver", "Report"]);
 });
 
 test("without args.helper a courier runs ~/.claude/omni/deliver-step.mjs, for its shell to expand; a courier that returns nothing is sent 3 times more with the same prompt, and then the run stops, naming the step", { timeout: 60000 }, async (t) => {
@@ -584,7 +580,7 @@ test("a clean story takes 7 courier calls from its claim to its landing: steps t
 });
 
 test("a step that fails is sent again with the same opId, which carries the failed write on: a question whose thread create failed opens one thread", { timeout: 60000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1", { blocked_by: ["US-9"] }), blocker()]);
+  const dirs = scratch(t, [story("US-1")]);
   let tries = 0;
   const fault = (call) => {
     if (call.label === "courier:thread-open:US-1") {
@@ -632,7 +628,7 @@ test("a step the helper refuses for good, with retry false, is not sent again: a
 // ---- clarity ------------------------------------------------------------------------
 
 test("clarity records a criterion that names a test as a test obligation and a minor gap's recommendation as agent decisions, sends the 3 blocking gaps of most impact to the council, scope first, then data and security, UX and technical, and defers the rest by the cap", { timeout: 60000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1", { blocked_by: ["US-9"], criteria: [{ text: "The badge has a colour", human_check: false }, { text: "A regression test covers the badge", human_check: false }] }), story("US-2"), blocker()]);
+  const dirs = scratch(t, [story("US-1", { criteria: [{ text: "The badge has a colour", human_check: false }, { text: "A regression test covers the badge", human_check: false }] }), story("US-2")]);
   const gaps = [
     gap("Which font is the badge in?", "technical"),
     gap("Who may see the badge?", "data_security"),
@@ -674,7 +670,7 @@ test("clarity records a criterion that names a test as a test obligation and a m
 
 test("the council settles a question all three members pick the same option for when a quote supports it, or all three call it minor, as an agent decision with no thread; a split question, or an unquoted one not all call minor, opens a thread with each member's pick and evidence, and the majority's pick or else the asker's as the recommendation", { timeout: 60000 }, async (t) => {
   const keys = ["US-1", "US-2", "US-3", "US-4", "US-5"];
-  const dirs = scratch(t, [...keys.map((key) => story(key, { blocked_by: ["US-9"] })), blocker()]);
+  const dirs = scratch(t, keys.map((key) => story(key)));
   const quoted = vote(1, { quote: "Badges are red", source: "doc doc-spec node n1" });
   const roles = {
     ...Object.fromEntries(keys.map((key) => [`clarity:${key}`, [{ testObligations: [], gaps: [gap("Which colour is the badge?", "ux")] }]])),
@@ -721,7 +717,7 @@ Why: "warning colour"
 
 test("the council settles a question two of the three members pick the same option for when the two quote their sources, as an agent decision that says 2 of 3 and names the third member's pick, and counts it as settled by a majority", { timeout: 60000 }, async (t) => {
   const keys = ["US-1", "US-2", "US-3"];
-  const dirs = scratch(t, [...keys.map((key) => story(key, { blocked_by: ["US-9"] })), blocker()]);
+  const dirs = scratch(t, keys.map((key) => story(key)));
   const spec = vote(1, { quote: "Badges are red", source: "doc doc-spec node n1" });
   const code = vote(1, { quote: "const BADGE = RED", source: "src/badge.rs:4" });
   const roles = {
@@ -744,7 +740,7 @@ test("the council settles a question two of the three members pick the same opti
 });
 
 test("a question two members pick the same option for, only one of them with a quote, is settled as an agent decision that says 2 of 3, quotes that one and names the third member's pick", { timeout: 60000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1", { blocked_by: ["US-9"] }), blocker()]);
+  const dirs = scratch(t, [story("US-1")]);
   const roles = {
     "clarity:US-1": [{ testObligations: [], gaps: [gap("Which colour is the badge?", "ux")] }],
     ...councilOf("US-1", [vote(1, { quote: "Badges are red", source: "doc doc-spec node n1" })], [vote(1, { quote: "", source: "src/badge.rs:4" })], [vote(2, { quote: "Blue is calm", source: "doc doc-ux node n2" })]),
@@ -759,7 +755,7 @@ test("a question two members pick the same option for, only one of them with a q
 });
 
 test("a question two members pick the same option for, neither of them with a quote, goes to the human, with the majority's pick as the recommendation, and counts as asked, not settled by a majority", { timeout: 60000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1", { blocked_by: ["US-9"] }), blocker()]);
+  const dirs = scratch(t, [story("US-1")]);
   const roles = {
     "clarity:US-1": [{ testObligations: [], gaps: [gap("Which colour is the badge?", "ux")] }],
     ...councilOf("US-1", [vote(1, { quote: "", source: "" })], [vote(1, { quote: "", source: "src/badge.rs:4" })], [vote(2, { quote: "Blue is calm", source: "doc doc-ux node n2" })]),
@@ -774,7 +770,7 @@ test("a question two members pick the same option for, neither of them with a qu
   assert.deepEqual(result.council, { settled: 0, majority: 0, asked: 1 });
 });
 test("a question each member picks a different option for goes to the human, though every member quotes its source, and counts as asked, not settled by a majority", { timeout: 60000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1", { blocked_by: ["US-9"] }), blocker()]);
+  const dirs = scratch(t, [story("US-1")]);
   const roles = {
     "clarity:US-1": [{ testObligations: [], gaps: [gap("Which colour is the badge?", "ux", { options: ["Red", "Blue", "Green"] })] }],
     ...councilOf("US-1", [vote(1, { quote: "Badges are red", source: "doc doc-spec node n1" })], [vote(2, { quote: "const BADGE = BLUE", source: "src/badge.rs:4" })], [vote(3, { quote: "Green means go", source: "doc doc-ux node n2" })]),
@@ -790,7 +786,7 @@ test("a question each member picks a different option for goes to the human, tho
 });
 
 test("a story's clarity councils write their answers one at a time: two questions sent to the human leave two threads linked from the story, though its reads are slow", { timeout: 60000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1", { blocked_by: ["US-9"] }), blocker()]);
+  const dirs = scratch(t, [story("US-1")]);
   // Each read of the story takes 300 ms: thread-opens at once would each link
   // the story from what they read, and the second would drop the first's.
   Object.assign(dirs.env, { FAKE_OMNI_HANG_AFTER: "story read US-1", FAKE_OMNI_HANG_MS: "300" });
@@ -809,7 +805,7 @@ test("a story's clarity councils write their answers one at a time: two question
 });
 
 test("every clarity council of a story is waited for, even when another one's answer cannot be written: what was settled stays, and the story is not recorded, so the next start checks it again", { timeout: 60000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1", { blocked_by: ["US-9"] }), blocker()]);
+  const dirs = scratch(t, [story("US-1")]);
   let sitting = 0;
   // The first question's members take a second; the second's are at once, and its thread cannot be created.
   const slow = (answer) => async () => {
@@ -839,33 +835,34 @@ test("every clarity council of a story is waited for, even when another one's an
   assert.deepEqual((await helperStep(dirs, await nextRun(dirs), "clarity-pending")).keys, ["US-1"]);
 });
 
-test("at most 2 councils run at once", { timeout: 60000 }, async (t) => {
-  const keys = ["US-1", "US-2", "US-3", "US-4"];
-  const dirs = scratch(t, [...keys.map((key) => story(key, { blocked_by: ["US-9"] })), blocker()]);
+test("at most 2 councils run at once: of the three questions of one clarity check, the third council sits once one of the first two has ended, and the three members of a council run together", { timeout: 60000 }, async (t) => {
+  const dirs = scratch(t, [story("US-1")]);
   const members = new Map();
   let peak = 0;
-  // Each member takes a second; a council runs while one of its members does.
+  let together = 0;
+  // Each member takes a second; a council, that of one question, runs while one of its members does.
   const slow = (answer) => async (call) => {
-    const key = call.label.split(":")[1];
-    members.set(key, (members.get(key) || 0) + 1);
+    const question = questionIn(call.prompt);
+    members.set(question, (members.get(question) || 0) + 1);
     peak = Math.max(peak, [...members.values()].filter((n) => n > 0).length);
+    together = Math.max(together, members.get(question));
     await pause(1000);
-    members.set(key, members.get(key) - 1);
+    members.set(question, members.get(question) - 1);
     return answer;
   };
   const quoted = vote(1, { quote: "Badges are red", source: "doc doc-spec node n1" });
-  const roles = Object.assign(
-    Object.fromEntries(keys.map((key) => [`clarity:${key}`, [{ testObligations: [], gaps: [gap("Which colour is the badge?", "ux")] }]])),
-    ...keys.map((key) => councilOf(key, [slow(quoted)], [slow(vote(1))], [slow(vote(1))])),
-  );
+  const roles = {
+    "clarity:US-1": [{ testObligations: [], gaps: [gap("Which colour is the badge?", "ux"), gap("Which size is the badge?", "ux"), gap("Which font is the badge in?", "ux")] }],
+    ...councilOf("US-1", [slow(quoted), slow(quoted), slow(quoted)], [slow(vote(1)), slow(vote(1)), slow(vote(1))], [slow(vote(1)), slow(vote(1)), slow(vote(1))]),
+  };
 
   const { result, error, calls } = await deliver(dirs, {}, roles);
 
   assert.equal(error, null);
-  assert.equal(peak, 2);
-  assert.equal(calls.filter((c) => c.label.startsWith("council:")).length, 12);
-  assert.deepEqual(keys.map((key) => dirs.story(key).decisions.length), [1, 1, 1, 1]);
-  assert.deepEqual(result.council, { settled: 4, majority: 0, asked: 0 });
+  assert.deepEqual([peak, together], [2, 3]);
+  assert.equal(calls.filter((c) => c.label.startsWith("council:")).length, 9);
+  assert.equal(dirs.story("US-1").decisions.length, 3);
+  assert.deepEqual(result.council, { settled: 3, majority: 0, asked: 0 });
 });
 
 // ---- deliver: implement and review ---------------------------------------------------------
@@ -1462,7 +1459,7 @@ test("an error over an agent's result file never counts toward the stop on a rep
 });
 
 test("the runtime may hand the script a copy of what an agent returned, and parallel of what its thunks gave: a council member's quote still reaches the board whole", { timeout: 120000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1", { blocked_by: ["US-9"] }), blocker()]);
+  const dirs = scratch(t, [story("US-1")]);
   const roles = {
     "clarity:US-1": [{ testObligations: [], gaps: [gap("Which colour is the badge?", "ux")] }],
     ...councilOf("US-1", [vote(1, { quote: "Badges are red", source: "doc d1 node n1" })], [vote(1)], [vote(1)]),
@@ -1475,7 +1472,7 @@ test("the runtime may hand the script a copy of what an agent returned, and para
 });
 
 test("a part of an agent's result whose file the script does not know fails loudly, and nothing is written in its place", { timeout: 120000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1", { blocked_by: ["US-9"] }), blocker()]);
+  const dirs = scratch(t, [story("US-1")]);
   const marked = "return r && typeof r === 'object' && !Array.isArray(r) ? { ...r, [WRITTEN]: { file, role, model, label: opts.label } } : r";
   assert.ok(SOURCE.includes(marked));
   const roles = { "clarity:US-1": [{ testObligations: [], gaps: [gap("Which colour is the badge?", "ux", { blocking: false })] }] };
@@ -1668,7 +1665,7 @@ test("an implementer that asks a fourth question in one attempt, after the counc
   assert.deepEqual(result.council, { settled: 3, majority: 0, asked: 1 });
 });
 
-test("the tasks are built one at a time, with implementers and reviewers passed too, which the notes say have no effect: of three independent tasks, every call of the first, from its claim to its landing, comes before the first call of the second, and every call of the second before the first call of the third; only their clarity checks run beside them", { timeout: 60000 }, async (t) => {
+test("the tasks are built one at a time, with implementers and reviewers passed too, which the notes say have no effect: of three independent tasks, every call of the first, from its clarity check to its landing, comes before the first call of the second, and every call of the second before the first call of the third", { timeout: 60000 }, async (t) => {
   const keys = ["US-1", "US-2", "US-3"];
   const dirs = scratch(t, keys.map((key) => story(key)));
 
@@ -1676,10 +1673,10 @@ test("the tasks are built one at a time, with implementers and reviewers passed 
 
   assert.equal(error, null);
   assert.deepEqual(result.outcomes, keys.map((key) => ({ key, outcome: "done" })));
-  // The delivery's calls, those of the clarity checks aside, and where each task's are among them.
-  const delivery = calls.filter((c) => c.phase !== "Clarity").map((c) => c.label);
+  // The run's calls, and where each task's are among them, its clarity check's too.
+  const delivery = calls.map((c) => c.label);
   const places = keys.map((key) => delivery.flatMap((label, at) => (label.endsWith(`:${key}`) || label.includes(`:${key}:`) ? [at] : [])));
-  assert.deepEqual(delivery.filter((label) => /^(impl|review|verify):/.test(label)), keys.flatMap((key) => [`impl:${key}`, `review:${key}`, `verify:${key}`]));
+  assert.deepEqual(delivery.filter((label) => /^(clarity|impl|review|verify):/.test(label)), keys.flatMap((key) => [`clarity:${key}`, `impl:${key}`, `review:${key}`, `verify:${key}`]));
   assert.ok(Math.max(...places[0]) < Math.min(...places[1]) && Math.max(...places[1]) < Math.min(...places[2]), delivery.join("\n"));
   assert.ok(result.notes.includes("Tasks are built one at a time: args.implementers and args.reviewers have no effect."), result.notes.join("\n"));
 });
@@ -1688,7 +1685,7 @@ test("the tasks are built one at a time, with implementers and reviewers passed 
 const capped = (values) => {
   let source = SOURCE;
   for (const [name, value] of Object.entries(values)) {
-    const real = { AGENT_CAP: 900, HARD_CAP: 960, STORY_CALLS: 90, CHECK_CALLS: 20 }[name];
+    const real = { AGENT_CAP: 900, HARD_CAP: 960, STORY_CALLS: 90 }[name];
     assert.ok(source.includes(`\nconst ${name} = ${real}\n`), `${name} is ${real}`);
     source = source.replace(`\nconst ${name} = ${real}\n`, `\nconst ${name} = ${value}\n`);
   }
@@ -1696,10 +1693,11 @@ const capped = (values) => {
 };
 
 test("the run counts every agent call, couriers too, and takes a new story only while the calls made and the 90 set aside for it stay within 900", { timeout: 60000 }, async (t) => {
-  // Some 13 calls come before the first story, and a story makes 13 with the
-  // listing before it. With 62 and 30 for 900 and 90, the first two stories
-  // fit, after 13 and 26 calls; the third, after 39, does not.
-  const source = capped({ AGENT_CAP: 62, STORY_CALLS: 30, CHECK_CALLS: 1 });
+  // 2 calls come before the first story, and a story makes 14 with the
+  // listing and its clarity check before it. With 52 and 30 for 900 and 90,
+  // the first two stories fit, after 2 and 16 calls; the third, after 30,
+  // does not.
+  const source = capped({ AGENT_CAP: 52, STORY_CALLS: 30 });
   const dirs = scratch(t, [story("US-1"), story("US-2"), story("US-3")]);
 
   const { result, error, logs } = await deliver(dirs, { tests: "off" }, {}, { source });
@@ -1727,7 +1725,7 @@ test("a story in flight has 90 agent calls set aside: one whose test turn fails 
 test("a story in flight that reaches 960 agent calls stops there: it is released with no attempt used, the run says so, and the calls stay under the runtime's 1000", { timeout: 60000 }, async (t) => {
   // The implementer asks three questions the council settles, which keeps
   // the story claimed from its 8th call to about its 32nd; it stops at 20.
-  const source = capped({ AGENT_CAP: 15, HARD_CAP: 20, STORY_CALLS: 1, CHECK_CALLS: 1 });
+  const source = capped({ AGENT_CAP: 15, HARD_CAP: 20, STORY_CALLS: 1 });
   const dirs = scratch(t, [story("US-1")]);
   const asks = (n) => ({ status: "needs_decision", summary: "Stopped.", question: `Question ${n}?`, options: ["A", "B"], recommendation: "B" });
   const quoted = vote(1, { quote: "Use A", source: "src/a.rs:1" });
@@ -1744,23 +1742,22 @@ test("a story in flight that reaches 960 agent calls stops there: it is released
   assert.equal(result.capped, true);
 });
 
-test("clarity starts a check only while the calls made and those set aside for the checks in flight stay within the cap; a check raises no gap a decision settles, and records its story after its own writes", { timeout: 60000 }, async (t) => {
-  // 3 calls come before clarity: the first three checks fit 20 at 5 each, the rest wait for the next run.
-  const source = capped({ AGENT_CAP: 20, CHECK_CALLS: 5 });
-  const keys = ["US-1", "US-2", "US-3", "US-4", "US-5"];
+test("a clarity check raises no gap a decision settles, and records its story after its own writes: a story it checked that stays in the backlog is not due a check at the next start", { timeout: 60000 }, async (t) => {
   const decided = { question: "Which colour is the badge?", choice: "Red", by: "human" };
-  const dirs = scratch(t, keys.map((key) => story(key, key === "US-1" ? { decisions: [decided] } : {})));
-  const roles = { "clarity:US-1": [{ testObligations: [], gaps: [gap("Which colour is the badge?", "ux"), gap("Which shade?", "ux", { blocking: false, recommendation: "Crimson" })] }] };
+  const dirs = scratch(t, [story("US-1", { decisions: [decided] })]);
+  const roles = {
+    "clarity:US-1": [{ testObligations: [], gaps: [gap("Which colour is the badge?", "ux"), gap("Which shade?", "ux", { blocking: false, recommendation: "Crimson" })] }],
+    // Its implementer returns nothing, so the story stays in the backlog, checked.
+    "impl:US-1": [null, null, null],
+  };
 
-  const { result, error, calls, logs } = await deliver(dirs, {}, roles, { source });
+  const { result, error, calls } = await deliver(dirs, {}, roles);
 
   assert.equal(error, null);
-  assert.deepEqual(keys.map((key) => agentsOf(calls, `clarity:${key}`).length), [1, 1, 1, 0, 0]);
-  for (const key of ["US-4", "US-5"]) assert.ok(logs.some((l) => l.startsWith(`${key}: not checked: the run has made `)), logs.join("\n"));
   assert.equal(calls.filter((c) => c.label.startsWith("council:")).length, 0);
   assert.deepEqual(dirs.story("US-1").decisions, [decided, { question: "Which shade?", choice: "Crimson", by: "agent" }]);
-  assert.deepEqual((await helperStep(dirs, await nextRun(dirs), "clarity-pending")).keys, ["US-4", "US-5"]);
-  assert.deepEqual([result.capped, keys.flatMap((key) => claimsOf(dirs, key))], [true, []]);
+  assert.deepEqual([dirs.story("US-1").status, result.clarity.map((c) => c.key)], ["backlog", ["US-1"]]);
+  assert.deepEqual((await helperStep(dirs, await nextRun(dirs), "clarity-pending")).keys, []);
 });
 
 test("args.clarity false skips the clarity phase: no clarity check runs, the tasks go straight to delivery and land, and the report's notes say that clarity was skipped", { timeout: 60000 }, async (t) => {
@@ -1776,92 +1773,57 @@ test("args.clarity false skips the clarity phase: no clarity check runs, the tas
   assert.ok(phases.includes("Deliver"));
 });
 
-// A clarity check that ends once `until` holds, or after 30 s, and says what it saw then.
-// `after`: how long it goes on once `until` holds.
-const slowCheck = (until, seen = () => {}, after = 0) => async () => {
-  for (let i = 0; i < 600 && !until(); i++) await pause(50);
-  await pause(after);
-  seen();
-  return { testObligations: [], gaps: [] };
-};
+test("the clarity check runs for one task, right before it is built, and none runs ahead: a run with storyLimit 1 on a board of three pickable tasks checks only the task it builds, before its claim and in the phase Clarity, and the next start finds the other two still due", { timeout: 60000 }, async (t) => {
+  const keys = ["US-1", "US-2", "US-3"];
+  const dirs = scratch(t, keys.map((key) => story(key)));
 
-test("the delivery starts while clarity still runs: the first story in the board's order is delivered, once its check is done, while a later story's check runs, no story is claimed before its own check ends, and the run goes on while a check is in flight and takes its story afterwards; a check's calls stay in the phase Clarity", { timeout: 120000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1"), story("US-2")]);
-  const seen = {};
-  // The check of US-2 ends a second after US-1 is done: nothing is in flight
-  // by then but that check, and the board has been listed without US-2.
-  const roles = { "clarity:US-2": [slowCheck(() => dirs.story("US-1").status === "done", () => Object.assign(seen, { first: dirs.story("US-1").status, claims: claimsOf(dirs, "US-2") }), 1000)] };
-
-  const { result, error, calls } = await deliver(dirs, {}, roles);
+  const { result, error, calls } = await deliver(dirs, { storyLimit: 1 });
 
   assert.equal(error, null);
-  assert.deepEqual(seen, { first: "done", claims: [] });
-  assert.deepEqual(result.outcomes.map((o) => [o.key, o.outcome]), [["US-1", "done"], ["US-2", "done"]]);
-  const record = calls.findIndex((c) => c.label === "courier:clarity-record:US-2");
-  assert.ok(calls.findIndex((c) => c.label.startsWith("courier:") && c.phase === "Deliver") < record, "the check of US-2 was recorded once the delivery had begun");
-  assert.ok(record < calls.findIndex((c) => c.label === "impl:US-2"));
-  assert.deepEqual(calls.filter((c) => /^(courier:(context|clarity-record)|clarity):US-2$/.test(c.label) && calls.indexOf(c) <= record).map((c) => c.phase), ["Clarity", "Clarity", "Clarity"]);
+  assert.deepEqual(calls.filter((c) => c.label.startsWith("clarity:")).map((c) => c.label), ["clarity:US-1"]);
+  assert.deepEqual(stepsNamed(calls, "clarity-record").map((s) => s.fields.key), ["US-1"]);
+  assert.deepEqual([result.clarity.map((c) => c.key), result.outcomes], [["US-1"], [{ key: "US-1", outcome: "done" }]]);
+  // The check has ended, and is recorded, before the task is claimed.
+  const order = calls.map((c) => c.label);
+  const record = order.indexOf("courier:clarity-record:US-1");
+  assert.ok(order.indexOf("clarity:US-1") < record && record < order.indexOf("courier:claim+context+task-open:US-1"), order.join("\n"));
+  assert.deepEqual(calls.slice(0, record + 1).filter((c) => c.label.endsWith(":US-1")).map((c) => [c.label, c.phase]), [["courier:context:US-1", "Clarity"], ["clarity:US-1", "Clarity"], ["courier:clarity-record:US-1", "Clarity"]]);
+  assert.deepEqual((await helperStep(dirs, await nextRun(dirs), "clarity-pending")).keys, ["US-2", "US-3"]);
 });
 
-test("the stories are taken in the board's order, whichever clarity check ends first: while the check of the first pickable story still runs, a later story whose check is done is not taken ahead of it", { timeout: 120000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1"), story("US-2")]);
-  const checked = () => { try { return Object.keys(JSON.parse(readFileSync(join(dirs.repo, ".omni", "clarity.json"), "utf8"))); } catch { return []; } };
-  const seen = {};
-  // The check of US-1 ends well after that of US-2 is recorded: long enough for a claim of US-2, which is a list and a claim away.
-  const roles = { "clarity:US-1": [slowCheck(() => checked().includes("US-2"), () => Object.assign(seen, { checked: checked(), claims: claimsOf(dirs, "US-2") }), 1500)] };
+test("a task whose clarity check leaves a question for the human, or returns nothing, is not built in that run: the run goes on to the next task on the board and builds it, and neither counts against storyLimit", { timeout: 60000 }, async (t) => {
+  const keys = ["US-1", "US-2", "US-3", "US-4"];
+  const dirs = scratch(t, keys.map((key) => story(key)));
+  const roles = {
+    // The council splits on the gap of US-1, so the human is asked; the check of US-2 returns nothing.
+    "clarity:US-1": [{ testObligations: [], gaps: [gap("Which colour is the badge?", "ux")] }],
+    ...councilOf("US-1", [vote(1)], [vote(2)], [vote(0)]),
+    "clarity:US-2": [null],
+  };
 
-  const { result, error } = await deliver(dirs, {}, roles);
+  const { result, error, calls, logs } = await deliver(dirs, { storyLimit: 1 }, roles);
 
   assert.equal(error, null);
-  assert.deepEqual(seen, { checked: ["US-2"], claims: [] });
-  assert.deepEqual(boardLog(dirs).filter((e) => e.endsWith(" implementing")), ["claim US-1 implementing", "claim US-2 implementing"]);
-  assert.deepEqual(result.outcomes.map((o) => [o.key, o.outcome]).sort(), [["US-1", "done"], ["US-2", "done"]]);
+  assert.deepEqual(keys.map((key) => claimsOf(dirs, key)), [[], [], ["implementing", "review", "testing"], []]);
+  assert.deepEqual(keys.map((key) => [dirs.story(key).status, dirs.story(key).blocked]), [["backlog", true], ["backlog", false], ["done", false], ["backlog", false]]);
+  assert.deepEqual(calls.filter((c) => /^(clarity|impl):/.test(c.label)).map((c) => c.label), ["clarity:US-1", "clarity:US-2", "clarity:US-3", "impl:US-3"]);
+  assert.deepEqual([result.outcomes, result.clarity.map((c) => c.key), questions(dirs).map((th) => th.title)], [[{ key: "US-3", outcome: "done" }], ["US-1", "US-3"], ["US-1: Which colour is the badge?"]]);
+  assert.ok(logs.includes("US-1: the clarity check left 1 question for the human; the story is not delivered in this run"), logs.join("\n"));
+  assert.ok(logs.includes("The run has taken 1 of its storyLimit of 1: it takes no new story"), logs.join("\n"));
+  assert.ok(result.notes.includes("The run took its storyLimit of 1 stories."), result.notes.join("\n"));
 });
 
-test("the run waits for every clarity check before its report and its finish, after an error too: a check still running when the run takes no more stories is recorded before the journeys check starts and before finish gives the lock up", { timeout: 120000 }, async (t) => {
-  const dirs = scratch(t, [story("US-1"), story("US-2")]);
-  // A second after US-1 is done, the run has stopped taking stories.
-  const roles = { "clarity:US-2": [slowCheck(() => dirs.story("US-1").status === "done", undefined, 1000)] };
+test("a task whose clarity result an earlier run recorded is not checked again: the next run builds it with no clarity agent called", { timeout: 60000 }, async (t) => {
+  const dirs = scratch(t, [story("US-1")]);
 
-  const { result, error, calls } = await deliver(dirs, { storyLimit: 1 }, roles);
+  // The first run checks the task, and its implementer returns nothing: the task stays in the backlog, checked.
+  const first = await deliver(dirs, {}, { "impl:US-1": [null, null, null] });
+  const second = await deliver(dirs);
 
-  assert.equal(error, null);
-  assert.deepEqual(result.outcomes.map((o) => [o.key, o.outcome]), [["US-1", "done"]]);
-  const at = (label) => calls.findIndex((c) => c.label === label);
-  assert.ok(at("courier:clarity-record:US-2") !== -1 && at("courier:clarity-record:US-2") < at("final"), "the check is recorded before the journeys check");
-  assert.ok(at("final") < at("courier:finish"));
-  assert.deepEqual((await helperStep(dirs, await nextRun(dirs), "clarity-pending")).keys, []);
-
-  // The board cannot be listed, which stops the run, while the check of US-3 still runs.
-  const other = scratch(t, [story("US-3")]);
-  let listed = 0;
-  const failing = await deliver(other, {}, { "clarity:US-3": [slowCheck(() => listed >= 4)] }, { fault: (call) => (call.label === "courier:list" ? (listed++, "nothing") : null) });
-
-  assert.match(String(failing.error && failing.error.message), /courier:list: the courier returned nothing/);
-  const order = failing.calls.map((c) => c.label);
-  assert.ok(order.indexOf("courier:clarity-record:US-3") !== -1 && order.indexOf("courier:clarity-record:US-3") < order.indexOf("courier:finish"), order.join("\n"));
-});
-
-test("a story is taken only while the calls set aside for it and for the clarity checks in flight fit under the cap: one that fits once a check has ended waits for that, and is taken then", { timeout: 120000 }, async (t) => {
-  // 2 calls come before clarity, and a check makes 3. With the check of US-2 in flight, US-1 needs 7 + 30 + 10; once it has ended, 8 + 30.
-  const source = capped({ AGENT_CAP: 42, STORY_CALLS: 30, CHECK_CALLS: 10 });
-  const dirs = scratch(t, [story("US-1"), story("US-2")]);
-  const checked = () => Object.keys(JSON.parse(readFileSync(join(dirs.repo, ".omni", "clarity.json"), "utf8")));
-  const recorded = () => { try { return checked().includes("US-1"); } catch { return false; } };
-  const seen = {};
-  const roles = { "clarity:US-2": [async (call, serial, d) => {
-    const r = await slowCheck(recorded)();
-    // Long enough for a claim of US-1, which a list and a claim away.
-    await pause(1500);
-    Object.assign(seen, { checked: checked(), claims: claimsOf(d, "US-1") });
-    return r;
-  }] };
-
-  const { result, error } = await deliver(dirs, {}, roles, { source });
-
-  assert.equal(error, null);
-  assert.deepEqual(seen, { checked: ["US-1"], claims: [] });
-  assert.deepEqual([result.capped, result.outcomes.map((o) => [o.key, o.outcome])], [true, [["US-1", "done"]]]);
+  assert.deepEqual([first.error, second.error], [null, null]);
+  assert.deepEqual([first.result.clarity.map((c) => c.key), first.result.outcomes.map((o) => o.outcome)], [["US-1"], ["no_result"]]);
+  assert.deepEqual(second.calls.filter((c) => /^(clarity:|courier:clarity-record)/.test(c.label)), []);
+  assert.deepEqual([second.result.clarity, second.result.outcomes, dirs.story("US-1").status], [[], [{ key: "US-1", outcome: "done" }], "done"]);
 });
 
 test("prompts give the context first and the criteria and the task last, tell the agent to read the story, its decisions and its linked doc nodes with omni as this run's role and quote none of them, use absolute paths, say who is read-only and that the workflow makes every board write; models and agent types come from args", { timeout: 60000 }, async (t) => {
@@ -2168,6 +2130,24 @@ test("a run that died in the middle of a task is resumed by the next run in plac
   assert.deepEqual(dirs.story("US-2").files_changed, ["half.rs", "wip.rs"]);
 });
 
+test("a task an earlier run left open in the delivery folder whose clarity check leaves a question for the human is not built: its work goes off the branch, kept on story/<key>, before the next task is built, on the landed commit", { timeout: 120000 }, async (t) => {
+  const dirs = scratch(t, [story("US-1"), story("US-2")]);
+  const left = await died(dirs, "US-2", "half.rs");
+  const roles = {
+    "clarity:US-2": [{ testObligations: [], gaps: [gap("Which colour is the badge?", "ux")] }],
+    ...councilOf("US-2", [vote(1)], [vote(2)], [vote(0)]),
+  };
+
+  const { result, error, calls } = await deliver(dirs, {}, roles);
+
+  assert.equal(error, null);
+  assert.deepEqual([agentsOf(calls, "impl:US-2"), dirs.story("US-2").blocked, result.outcomes], [[], true, [{ key: "US-1", outcome: "done" }]]);
+  assert.deepEqual(stepsNamed(calls, "task-shelve").map((s) => s.fields.key), ["US-2"]);
+  const order = calls.map((c) => c.label);
+  assert.ok(order.indexOf("courier:task-shelve:US-2") < order.indexOf("courier:claim+context+task-open:US-1"), order.join("\n"));
+  assert.deepEqual([subjectsOf(dirs, `${left.base}..refs/heads/story/US-2`), subjectsOf(dirs, `${left.base}..refs/heads/deliver/board`)], [["feat: half.rs"], ["feat: US-1.txt"]]);
+});
+
 test("the main checkout is untouched by a whole run, with what the human left uncommitted in it, and finish pushes the landed commit as deliver/<slug>: the commits of a task that was shelved are pushed nowhere", { timeout: 120000 }, async (t) => {
   const dirs = scratch(t, [story("US-1"), story("US-2", { blocked_by: ["US-1"] })]);
   const bare = join(dirs.root, "origin.git");
@@ -2429,6 +2409,54 @@ test("the verifier of a story with a board is told to hold every layer of the bo
   assert.ok(verify.prompt.includes("A difference is a part missing (missing_part) or extra (extra_part), parts in another order or place (order_or_place), other text (text), a state the boards show missing (missing_state), or a colour (colour) or type style (type_style) that is not the board's. Small differences in size and position are fine: they are no difference."), verify.prompt);
 });
 
+test("the reviewer of a story with a board is told to compare what the code will draw with each board, from the code alone, with the board lines and the exported folder its implementer and its verifier are given: every layer's text, colour token and type style against the code, every difference a defect that names the board, and each board gone through whole; the reviewer of a story without a board gets no design section", { timeout: 120000 }, async (t) => {
+  const dirs = scratch(t, [story("US-1", { links: boardLinks("b1") }), story("US-2", { blocked_by: ["US-1"] })], [], designed());
+
+  const { result, error, calls } = await deliver(dirs, {}, { "verify:US-1": [compared([{ board: "b1", compared: true, reason: "", differences: [] }])] });
+
+  assert.equal(error, null);
+  assert.deepEqual(result.landed, ["US-1", "US-2"]);
+  const [impl] = agentsOf(calls, "impl:US-1");
+  const [review] = agentsOf(calls, "review:US-1");
+  const [verify] = agentsOf(calls, "verify:US-1");
+  const board = (role) => `- the board b1 of the design doc 0190aaaa-d1d1d1d1: \`OMNI_RUN=${result.run} OMNI_ROLE=${role} OMNI_TRACK='board' omni design read --doc 0190aaaa-d1d1d1d1 --board b1\` prints its tags\n`;
+  const exported = `The run exported the track's boards to ${join(dirs.repo, ".omni", "runs", result.run, "design")}. `;
+  assert.ok(review.prompt.includes(`\n## The design\nThe story links 1 board of the track's design. Compare what the story's code will draw with each one, from the code alone:\n${board("review")}${exported}`), review.prompt);
+  for (const [prompt, role] of [[impl.prompt, "impl"], [verify.prompt, "verify"]]) assert.ok(prompt.includes(`${board(role)}${exported}`), prompt);
+  assert.ok(review.prompt.includes("\n\nA board's tags list every layer of the part the story builds. For each one (a title, a tab, a heading, a row, a button, a line of text) take its text, its colour token and its type style (family, size, weight) from the tags, and with them the parts and their order, and hold them against the code: its strings, its translation values, its class names and its tokens.\n"), review.prompt);
+  assert.ok(review.prompt.includes("\n\nEvery difference is a defect. Its text starts with \"Differs from the board <board ID>: \", then says what differs, with the board's value and the code's value, and its files name the file the code's value is in. Small differences in size and position are no difference, and neither is what only a running page can show, such as the computed layout or a state the code does not decide: the test turn compares those.\n"), review.prompt);
+  assert.ok(review.prompt.includes("\n\nGo through each board whole. A difference you have found is no reason to stop: the story is sent back once for all of them, and each one you leave out costs it another whole attempt. You are done with a board when every layer of that part has been held against the code.\n"), review.prompt);
+  // The section stands between the rules and the criteria, and the reviewer's result has no field for it.
+  const at = ["## Rules", "## The design", "## Acceptance criteria"].map((h) => review.prompt.indexOf(`\n${h}\n`));
+  assert.ok(at[0] > 0 && at[0] < at[1] && at[1] < at[2], review.prompt);
+  assert.deepEqual(Object.keys(review.schema.properties), ["verdict", "criteria", "defects", "question", "options", "recommendation", "node"]);
+  const [plain] = agentsOf(calls, "review:US-2");
+  assert.doesNotMatch(plain.prompt, /## The design|Differs from the board|design read|the track's boards/);
+});
+
+test("a difference between the code and a board, which the reviewer lists as a defect, sends the story back as any other defect does, before any test turn: a review finding with its text and its file, a try used, and the next try lands; a story that starts at its review has the design exported before its first reviewer", { timeout: 120000 }, async (t) => {
+  const criteria = [{ text: "The list shows", human_check: false }];
+  const dirs = scratch(t, [story("US-1", { status: "implemented", criteria, links: boardLinks("b1") })], [], designed());
+  shelved(dirs, "US-1", "src/list.tsx");
+  const differs = { text: "Differs from the board b1: the title's type style: the board has $type.title.md, the code has text-sm font-medium", files: ["src/list.tsx"], criterion: "" };
+  const roles = {
+    "review:US-1": [reviewed("fail", { defects: [differs] }), reviewed("pass")],
+    "verify:US-1": [compared([{ board: "b1", compared: true, reason: "", differences: [] }])],
+  };
+
+  const { result, error, calls } = await deliver(dirs, {}, roles);
+
+  assert.equal(error, null);
+  assert.deepEqual(findingsOf(dirs, "US-1"), [["review", `[attempt 1] ${differs.text}`, ["src/list.tsx"], true]]);
+  // The story goes back to its implementer from the review: its only test turn comes after the review that passed.
+  assert.deepEqual(calls.filter((c) => /^(impl|review|verify):/.test(c.label)).map((c) => c.label), ["review:US-1", "impl:US-1", "review:US-1", "verify:US-1"]);
+  assert.deepEqual([claimsOf(dirs, "US-1").filter((stage) => stage === "testing").length, dirs.story("US-1").status, result.landed], [1, "done", ["US-1"]]);
+  const order = calls.map((c) => c.label);
+  assert.equal(stepsNamed(calls, "design-export").length, 1);
+  assert.ok(order.indexOf("courier:design-export") < order.indexOf("review:US-1"), order.join(" "));
+  assert.ok(agentsOf(calls, "review:US-1")[0].prompt.includes(`The run exported the track's boards to ${join(dirs.repo, ".omni", "runs", result.run, "design")}. `));
+});
+
 test("a board the verifier did not compare, or gave no entry for, lands the task with every criterion met and no difference, and the report's uncompared names the task, the boards and the distinct reasons; a task without boards gets a verifier whose schema does not require them, lands on its criteria and is not in uncompared", { timeout: 120000 }, async (t) => {
   const dirs = scratch(t, [story("US-1", { links: boardLinks("b1", "b2") }), story("US-2", { blocked_by: ["US-1"] })], [], designed());
   const roles = { "verify:US-1": [compared([{ board: "b1", compared: false, reason: "The page did not open", differences: [] }])] };
@@ -2655,14 +2683,14 @@ test("an agent that returns something ends the row: two stories sent back for no
 });
 
 test("a story that reaches the hard cap in its test turn stops there: the folder is put back, the story is released with no attempt used, and its work goes off the branch, past the cap", { timeout: 120000 }, async (t) => {
-  // 15 calls come before the verifier, which returns nothing and is asked again after a sleep: that second ask is the 18th call, one past the cap.
-  const source = capped({ AGENT_CAP: 15, HARD_CAP: 17, STORY_CALLS: 1, CHECK_CALLS: 1 });
+  // 14 calls come before the verifier, which returns nothing and is asked again after a sleep: that second ask is the 17th call, one past the cap.
+  const source = capped({ AGENT_CAP: 15, HARD_CAP: 16, STORY_CALLS: 1 });
   const dirs = scratch(t, [story("US-1")]);
 
   const { result, error, calls } = await deliver(dirs, {}, { "verify:US-1": [null, null, null] }, { source });
 
   assert.equal(error, null);
-  assert.deepEqual(result.outcomes, [{ key: "US-1", outcome: "stopped", detail: "stopped at the agent cap of 17" }]);
+  assert.deepEqual(result.outcomes, [{ key: "US-1", outcome: "stopped", detail: "stopped at the agent cap of 16" }]);
   assert.equal(agentsOf(calls, "verify:US-1").length, 1);
   const labels = couriersOf(calls).map((c) => c.label);
   const after = ["courier:claim+task-ready+context:US-1", "courier:work-back+work-clean:US-1", "courier:release:US-1", "courier:task-shelve:US-1"].map((label) => labels.indexOf(label));
@@ -2670,7 +2698,7 @@ test("a story that reaches the hard cap in its test turn stops there: the folder
   const done = dirs.story("US-1");
   assert.deepEqual([done.status, done.holder, done.findings || []], ["reviewed", null, []]);
   assert.deepEqual([where(dirs.work), git(dirs.repo, "log", "--format=%s", "main..refs/heads/story/US-1").trim()], [[git(dirs.repo, "rev-parse", "main").trim(), "deliver/board", ""], "feat: US-1.txt"]);
-  assert.ok(result.agents <= 17 + 9, `${result.agents} calls`);
+  assert.ok(result.agents <= 16 + 9, `${result.agents} calls`);
 });
 
 test("a rebase the implementer left in progress in the delivery folder is the story's: task-ready gives dirty, the story uses an attempt, and the next implementer gets the folder as it is, told by the finding to finish or abort the rebase; the story lands, and the next one after it", { timeout: 120000 }, async (t) => {
@@ -2815,7 +2843,7 @@ test("the run ends with the journeys check in the delivery folder, on the branch
   assert.ok(posted[0].body.includes("\n## Journeys\n- healthy: One journey spans them.\n- Badge, then count: works\n"), posted[0].body);
   assert.deepEqual([result.landed, result.tip, landedOf(dirs), where(dirs.work)], [["US-1", "US-2"], git(dirs.repo, "rev-parse", "refs/heads/deliver/board").trim(), result.tip, [result.tip, "deliver/board", ""]]);
   assert.equal(existsSync(join(dirs.repo, ".omni", "run.lock")), false);
-  assert.deepEqual(phases, ["Start", "Unblock", "Clarity", "Deliver", "Report"]);
+  assert.deepEqual(phases, ["Start", "Unblock", "Deliver", "Report"]);
 });
 
 test("the journeys check is handed no check of the run's: it runs the code's checks itself, as the track's Test rig lists them, says in its report each one it ran and how it ended, or that it ran none, and is not healthy when one failed", { timeout: 120000 }, async (t) => {

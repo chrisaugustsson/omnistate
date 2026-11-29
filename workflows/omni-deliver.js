@@ -1,16 +1,16 @@
 export const meta = {
   name: 'omni-deliver',
-  description: 'Delivers a track\'s tasks from the OmniState board: in a setup run, the task "Set up the project" first and alone, straight in the folder; clarity checks with a council in front of every question for the human, which goes on a node of the behaviour tree; the tasks one at a time, in the board\'s order, each carried to its end before the next is taken, in one delivery folder per repository, the worktree <stories dir>/_deliver with deliver/<track slug> checked out, where a task\'s work is the next commits on that branch: implement, review and test there, compare the built screen with the design boards the task links, and land it by moving what has landed, refs/omni/landed/<track slug>, to its head; its write-back to Operations and Tables is done once it has landed, before the next task is taken, and the track\'s regression tests once, at its end; a task that ends without landing has its commits taken off the branch and kept on story/<key>, so that the next is built on landed code only; a task that fails 5 tries (args.tries) is parked for the next run. A run also builds the tasks on other parts\' tracks that its tasks wait on, each in the delivery folder of its part\'s repository, first. The run ends with what landed on deliver/<track slug> pushed and one pull request per repository, opened or updated, whose text is the report, which the Run thread gets too. Every git, omni and gh command runs in the host helper, reached through courier agents',
-  whenToUse: 'Started by the human, never by another skill or workflow. Run it with the Workflow tool, as the workflow omni-deliver with args {track: "<name>"} (optional: storyLimit, force, clarity, tests, tries (5), models, agentTypes, helper; implementers and reviewers are still accepted and have no effect, which the report\'s notes say, since tasks are built one at a time, and so is checks, since the workflow runs no check command of its own), from a session in the main worktree of a folder linked to the track\'s project (omni link, or OMNI_PROJECT). The run may start in a folder without a git repository when the track has the task "Set up the project": while that task is not done, the run builds it first and alone, straight in the folder, and the other tasks the normal way once it has landed; a folder without a repository and no such task is refused, with the reason. That session needs the stories folder beside the folder, <folder>-stories, among its working directories, and the host helper at ~/.claude/omni/deliver-step.mjs, as make install-agent-tools links it; args.helper names another path. One run per folder: the helper\'s .omni/run.lock refuses a second live run, and force takes over a lock whose run the human knows is dead. args.clarity false skips the clarity phase: no clarity check runs in that run, the tasks go straight to delivery, and the report\'s notes say that clarity was skipped. args.tests says when regression tests are written: end, the default, once for the whole track, at the end of the first run after which no task of the track is open; now, that step at the end of this run, whatever is still open; off, none in this run; task, the mode that wrote them after each task landed, is still accepted and runs as end, which the report\'s notes say. In every mode each task is tried by hand before it lands. args.models overrides the model of a role (clarity, council, impl, implRetry, review, verify, tests, final, docs, courier, and courierRetry, the model of a courier for every try after a miscopy), and args.agentTypes the agent type of a role: by default each role runs as omni-<role> (omni-impl for implRetry too), an agent type that lists only the tools the role needs, as make install-agent-tools links them into ~/.claude/agents/; a role whose type is not installed runs without it, which the log and the report\'s notes say once per type. Tasks land on deliver/<track slug>, never on the checkout\'s branch, and are built in the delivery folder beside the checkout, which the run never changes; deliver/<track slug> checked out anywhere else stops the start, naming the folder. A task of the track that waits on a task of another part\'s track gets that task built in the same run, in that part\'s repository (its folder linked with omni link <project> --part <part>=<path>), on deliver/<slug of the started track> there, and one pull request per repository; a part with no folder linked stops the start with that command. A question the council does not settle goes on a node of the track\'s behaviour tree, with a recommendation, and blocks only its own task; the run does not wait for the answer, and the next run takes the task up once every question of it is answered, with a new round of tries. A track without a behaviour tree gets a thread for such a question instead. A task that links a design board is built to it, and its verifier compares the built screen with each board: any difference sends the task back and uses a try. A verifier that could not exercise its task for a cause outside the task\'s code, such as a browser session that is gone or a stack that does not serve an API the task needs, says so with blocked and the reason: the task goes back to reviewed with no try used and no finding, the run goes on with the next task, and the report names the task and the reason; a second task blocked so stops testing for the rest of the run. A task is parked after its last failed try (args.tries, 5 by default): back in the backlog, not blocked, its findings open, its commits taken off deliver/<slug> and kept on story/<key>, and no thread; the next run tries it again, with those commits back in the delivery folder, its implementer told to continue from them. A run that died in the middle of a task is resumed by the next run in place: that task is taken first, with what its implementer left in the folder. A run takes a new task only while its agent calls leave room under 900 for it, at 90, and the clarity checks in flight, at 20 each, and stops a task at 960, released with no try used; the next run carries on. An agent that returns nothing is asked again after 30 s and after 2 minutes, with no try used; agents that return nothing for 3 tasks in a row stop new claims. A task whose delivery stops on an error is released; when the same error stops a second task, the run takes no new task. None of this opens a thread: each is a line in the report. A task lands once its verifier has passed: the verifier runs the code\'s checks (lint, typecheck, the tests) itself, as the track\'s Test rig lists them, or the project\'s Setup doc or its own files in a run without a rig, and returns each with how it ended; a check that failed sends the task back and uses a try, and a verifier that returns no check lands nothing: its task is released with no try used. With args.tests end or now, the track\'s regression tests are written once, by one author, in the delivery folder, after every task and clarity check of the run has ended, and land there; tests that do not land, or that find a defect, are dropped, and the report notes why. In a track with an Operations or a Tables doc, a docs agent writes what each landed task changed into them. The run ends, once every clarity check and the track\'s tests have ended, with the journeys check of the tasks it landed and finish, after an error too: finish pushes what has landed on deliver/<slug>, never the commits of a task that did not land, and opens or updates one pull request with gh, into the branch the checkout had checked out, with the report as its text, and merges nothing. Where no pull request can be opened (no branch checked out, no remote, the base branch not on the remote, gh missing or unable to list pull requests there, nothing landed on deliver/<slug> that the base lacks), nothing is pushed and the report\'s second line says why and names the branch. finish then posts the report on the Run thread and gives the lock up.',
+  description: 'Delivers a track\'s tasks from the OmniState board: in a setup run, the task "Set up the project" first and alone, straight in the folder; the clarity check of each task right before it is built, with a council in front of every question for the human, which goes on a node of the behaviour tree; the tasks one at a time, in the board\'s order, each carried to its end before the next is taken, in one delivery folder per repository, the worktree <stories dir>/_deliver with deliver/<track slug> checked out, where a task\'s work is the next commits on that branch: implement, review and test there, compare the code, in the review, and the built screen, in the test turn, with the design boards the task links, and land it by moving what has landed, refs/omni/landed/<track slug>, to its head; its write-back to Operations and Tables is done once it has landed, before the next task is taken, and the track\'s regression tests once, at its end; a task that ends without landing has its commits taken off the branch and kept on story/<key>, so that the next is built on landed code only; a task that fails 5 tries (args.tries) is parked for the next run. A run also builds the tasks on other parts\' tracks that its tasks wait on, each in the delivery folder of its part\'s repository, first. The run ends with what landed on deliver/<track slug> pushed and one pull request per repository, opened or updated, whose text is the report, which the Run thread gets too. Every git, omni and gh command runs in the host helper, reached through courier agents',
+  whenToUse: 'Started by the human, never by another skill or workflow. Run it with the Workflow tool, as the workflow omni-deliver with args {track: "<name>"} (optional: storyLimit, force, clarity, tests, tries (5), models, agentTypes, helper; implementers and reviewers are still accepted and have no effect, which the report\'s notes say, since tasks are built one at a time, and so is checks, since the workflow runs no check command of its own), from a session in the main worktree of a folder linked to the track\'s project (omni link, or OMNI_PROJECT). The run may start in a folder without a git repository when the track has the task "Set up the project": while that task is not done, the run builds it first and alone, straight in the folder, and the other tasks the normal way once it has landed; a folder without a repository and no such task is refused, with the reason. That session needs the stories folder beside the folder, <folder>-stories, among its working directories, and the host helper at ~/.claude/omni/deliver-step.mjs, as make install-agent-tools links it; args.helper names another path. One run per folder: the helper\'s .omni/run.lock refuses a second live run, and force takes over a lock whose run the human knows is dead. args.clarity false skips the clarity phase: no clarity check runs in that run, the tasks go straight to delivery, and the report\'s notes say that clarity was skipped. args.tests says when regression tests are written: end, the default, once for the whole track, at the end of the first run after which no task of the track is open; now, that step at the end of this run, whatever is still open; off, none in this run; task, the mode that wrote them after each task landed, is still accepted and runs as end, which the report\'s notes say. In every mode each task is tried by hand before it lands. args.models overrides the model of a role (clarity, council, impl, implRetry, review, verify, tests, final, docs, courier, and courierRetry, the model of a courier for every try after a miscopy), and args.agentTypes the agent type of a role: by default each role runs as omni-<role> (omni-impl for implRetry too), an agent type that lists only the tools the role needs, as make install-agent-tools links them into ~/.claude/agents/; a role whose type is not installed runs without it, which the log and the report\'s notes say once per type. Tasks land on deliver/<track slug>, never on the checkout\'s branch, and are built in the delivery folder beside the checkout, which the run never changes; deliver/<track slug> checked out anywhere else stops the start, naming the folder. A task of the track that waits on a task of another part\'s track gets that task built in the same run, in that part\'s repository (its folder linked with omni link <project> --part <part>=<path>), on deliver/<slug of the started track> there, and one pull request per repository; a part with no folder linked stops the start with that command. A question the council does not settle goes on a node of the track\'s behaviour tree, with a recommendation, and blocks only its own task; the run does not wait for the answer, and the next run takes the task up once every question of it is answered, with a new round of tries. A track without a behaviour tree gets a thread for such a question instead. A task that links a design board is built to it; its reviewer compares the code with each board, and its verifier the built screen: any difference sends the task back and uses a try. A verifier that could not exercise its task for a cause outside the task\'s code, such as a browser session that is gone or a stack that does not serve an API the task needs, says so with blocked and the reason: the task goes back to reviewed with no try used and no finding, the run goes on with the next task, and the report names the task and the reason; a second task blocked so stops testing for the rest of the run. A task is parked after its last failed try (args.tries, 5 by default): back in the backlog, not blocked, its findings open, its commits taken off deliver/<slug> and kept on story/<key>, and no thread; the next run tries it again, with those commits back in the delivery folder, its implementer told to continue from them. A run that died in the middle of a task is resumed by the next run in place: that task is taken first, with what its implementer left in the folder. A run takes a new task only while its agent calls leave room under 900 for it, at 90, and stops a task at 960, released with no try used; the next run carries on. An agent that returns nothing is asked again after 30 s and after 2 minutes, with no try used; agents that return nothing for 3 tasks in a row stop new claims. A task whose delivery stops on an error is released; when the same error stops a second task, the run takes no new task. None of this opens a thread: each is a line in the report. A task lands once its verifier has passed: the verifier runs the code\'s checks (lint, typecheck, the tests) itself, as the track\'s Test rig lists them, or the project\'s Setup doc or its own files in a run without a rig, and returns each with how it ended; a check that failed sends the task back and uses a try, and a verifier that returns no check lands nothing: its task is released with no try used. With args.tests end or now, the track\'s regression tests are written once, by one author, in the delivery folder, after every task of the run has ended, and land there; tests that do not land, or that find a defect, are dropped, and the report notes why. In a track with an Operations or a Tables doc, a docs agent writes what each landed task changed into them. The run ends, once the track\'s tests have ended, with the journeys check of the tasks it landed and finish, after an error too: finish pushes what has landed on deliver/<slug>, never the commits of a task that did not land, and opens or updates one pull request with gh, into the branch the checkout had checked out, with the report as its text, and merges nothing. Where no pull request can be opened (no branch checked out, no remote, the base branch not on the remote, gh missing or unable to list pull requests there, nothing landed on deliver/<slug> that the base lacks), nothing is pushed and the report\'s second line says why and names the branch. finish then posts the report on the Run thread and gives the lock up.',
   phases: [
     { title: 'Start', detail: 'the helper takes the lock, opens the Run thread, reconciles claims, sets deliver/<slug> and its delivery worktree <stories dir>/_deliver, the branch at HEAD again when its pull request was merged at what had landed; a task that a run that died left in progress in the folder is left as it is, for the run to take up first; the first start after a run from before the delivery folder makes that run\'s lane worktree the delivery folder and clears what else it left; in a setup run the start does nothing with git, which repo-open does once the setup task has landed' },
     { title: 'Unblock', detail: 'a blocked task whose questions on the behaviour tree are all answered, and whose threads all have a conclusion, gets each answer as a decision, its open findings resolved, and is unblocked, with a new round of tries; then retry-pass takes up each task parked after its last try: its open findings are resolved, and its tries count from 0' },
     { title: 'Setup', detail: 'in a setup run, the task "Set up the project" runs first and alone, straight in the folder, with no delivery folder: one implementer, setup-check and one verifier, which runs the code\'s checks there itself, then setup-land and repo-open, which creates deliver/<slug> and the delivery folder; no other task is claimed and no clarity check starts before it has landed, and a setup that does not land ends the run' },
-    { title: 'Clarity', detail: 'none with args.clarity false, which the report\'s notes say; else beside the delivery, which takes the tasks in the board\'s order and waits for the check of the next one, not for the checks of those after it: one check per backlog task whose text, criteria, linked nodes or decisions changed, leaving out what the run itself writes, the links to the track\'s Operations and Tables docs and the decisions by agent, so that a human\'s decision starts a check and the run\'s own writes do not: a criterion that names a test becomes a test obligation, and one that asks for the write-back to Operations and Tables a write-back obligation, and once a task is checked its obligations come from these decisions alone; a minor gap takes its recommendation, the 3 blocking gaps of most impact go to the council and the rest take their recommendation, deferred by the cap; the council settles a question when all three members pick the same option and one quotes its source, or all three call the gap minor, or two pick the same option and one of the two quotes its source, a decision that then says 2 of 3 and names the pick of the third; what it cannot settle becomes a question on a node of the behaviour tree, with a recommendation, that blocks the task (a thread, in a track without a tree)' },
-    { title: 'Deliver', detail: 'one task at a time, in the board\'s order, carried to its end, done, parked, waiting on a question or failed, before the board is listed for the next, a task an earlier run left open in the delivery folder first: claim and task-open, which starts the task in the delivery folder on the landed commit, its base, or brings back the commits an earlier run kept on story/<key>; the implementer, on deliver/<slug> there (on implRetry from try 2, reading every finding by try from the board, as every agent reads its task itself, and building to the design boards the task links), then task-ready and the files; then its review of the diff since the base, with a verdict per criterion and every defect, from which the script decides, never judging a test obligation or the write-back; a failed review, or a failure in the test turn, sends the task back for the next try, moved to the backlog and claimed in one step, in the same folder, on top of what it built; uncommitted changes, another branch, a landed commit amended or reset away and no commit at all use a try too; after its last failed try the task is parked: in the backlog, not blocked, its findings open, no thread; every task that ends without landing is shelved: its commits go to story/<key> and the folder back to the landed commit, and kept commits that conflict with what landed since are a finding that uses no try; a question goes to the council first, and one it does not settle goes on a node of the behaviour tree and blocks only its own task' },
+    { title: 'Clarity', detail: 'none with args.clarity false, which the report\'s notes say; else for one task at a time, right before it is built, and waited for, none ahead: the task the run is about to take from the backlog is checked when its text, criteria, linked nodes or decisions changed since its last recorded check, leaving out what the run itself writes, the links to the track\'s Operations and Tables docs and the decisions by agent, so that a human\'s decision starts a check and the run\'s own writes do not: a criterion that names a test becomes a test obligation, and one that asks for the write-back to Operations and Tables a write-back obligation, and once a task is checked its obligations come from these decisions alone; a minor gap takes its recommendation, the 3 blocking gaps of most impact go to the council and the rest take their recommendation, deferred by the cap; the council settles a question when all three members pick the same option and one quotes its source, or all three call the gap minor, or two pick the same option and one of the two quotes its source, a decision that then says 2 of 3 and names the pick of the third; what it cannot settle becomes a question on a node of the behaviour tree, with a recommendation, that blocks the task (a thread, in a track without a tree); a task the check leaves waiting on such a question, or whose check returned nothing or failed, is not built in that run and does not count against storyLimit: the run goes on to the next task on the board; a task that starts at its review or its test turn gets no check' },
+    { title: 'Deliver', detail: 'one task at a time, in the board\'s order, carried to its end, done, parked, waiting on a question or failed, before the board is listed for the next, a task an earlier run left open in the delivery folder first: claim and task-open, which starts the task in the delivery folder on the landed commit, its base, or brings back the commits an earlier run kept on story/<key>; the implementer, on deliver/<slug> there (on implRetry from try 2, reading every finding by try from the board, as every agent reads its task itself, and building to the design boards the task links), then task-ready and the files; then its review of the diff since the base, with a verdict per criterion and every defect, among them each difference between the code and a design board the task links, from which the script decides, never judging a test obligation or the write-back; a failed review, or a failure in the test turn, sends the task back for the next try, moved to the backlog and claimed in one step, in the same folder, on top of what it built; uncommitted changes, another branch, a landed commit amended or reset away and no commit at all use a try too; after its last failed try the task is parked: in the backlog, not blocked, its findings open, no thread; every task that ends without landing is shelved: its commits go to story/<key> and the folder back to the landed commit, and kept commits that conflict with what landed since are a finding that uses no try; a question goes to the council first, and one it does not settle goes on a node of the behaviour tree and blocks only its own task' },
     { title: 'Test', detail: 'a reviewed task\'s test turn, in the delivery folder: task-ready gives the head to judge; a verifier runs the code\'s checks (lint, typecheck, the tests) there itself, as the track\'s Test rig lists them, or the project\'s Setup doc or its own files in a run without a rig, and returns each with how it ended; it runs every criterion but the test obligations and the write-back, and compares the built screen with each design board the task links, every layer of each board in the one turn, the images design-export wrote once per run beside the boards\' tags: a part missing or extra, another order or place, other text, a missing state, a colour or a type style that is not the board\'s, but not size or position; every check that failed, criterion not met and difference from a board is a finding, and together they use one try; a verifier that returns no check lands nothing, and its task is released with no try used; a verifier that returns blocked, for it could not open or exercise the screen or the API the criteria need for a cause outside the task\'s diff, judges nothing: the task goes back to reviewed with no try used and no finding, the run goes on, the report\'s notes name the task and the reason, and a second task blocked so stops testing for the rest of the run; work-back and work-clean throw away what the verifier left or committed, and task-land moves what has landed to the head that was judged and makes the task done, after which a docs agent writes the task\'s changes into Operations and Tables, before the next task is taken' },
-    { title: 'Tests', detail: 'with args.tests end, the default: none per task; once the run has ended its tasks and clarity checks and tests-due finds no task of the track open (with now, whatever is open) and something landed since the track\'s tests last landed, one author writes them for the whole track in the delivery folder, on the branch at the landed commit, commits there, runs their check itself and returns how it ended; work-clean and tests-land, which moves what has landed to them and records where they are up to; a red check or a refused landing gets the author once more, and a second failure, a defect, a question or an author that is blocked or returns nothing drops them, with a note, their commits taken off the branch; in a run across parts, once in each of its repositories, by an author of its own in that repository\'s delivery folder, for what landed there; with off, none' },
-    { title: 'Report', detail: 'once every clarity check has ended, the journeys check of the tasks landed, in the delivery folder at the landed commit, which runs the code\'s checks itself and says how each ended, or that it ran none; then finish pushes what has landed on deliver/<slug> and opens or updates one pull request with gh into the branch the checkout had checked out, with the report as its text, merging nothing, or says in the report\'s second line why there is none; posts the report, with the pull request\'s address, on the Run thread: the tasks built, waiting on a question, failed (parked after their last try, with the last try\'s findings), waiting for another task and not started, the boards not compared, the pending human checks, the council\'s counts, with how many it settled by a majority of 2, the notes, the journeys and the timings; and gives the lock up' },
+    { title: 'Tests', detail: 'with args.tests end, the default: none per task; once the run has ended its tasks and tests-due finds no task of the track open (with now, whatever is open) and something landed since the track\'s tests last landed, one author writes them for the whole track in the delivery folder, on the branch at the landed commit, commits there, runs their check itself and returns how it ended; work-clean and tests-land, which moves what has landed to them and records where they are up to; a red check or a refused landing gets the author once more, and a second failure, a defect, a question or an author that is blocked or returns nothing drops them, with a note, their commits taken off the branch; in a run across parts, once in each of its repositories, by an author of its own in that repository\'s delivery folder, for what landed there; with off, none' },
+    { title: 'Report', detail: 'the journeys check of the tasks landed, in the delivery folder at the landed commit, which runs the code\'s checks itself and says how each ended, or that it ran none; then finish pushes what has landed on deliver/<slug> and opens or updates one pull request with gh into the branch the checkout had checked out, with the report as its text, merging nothing, or says in the report\'s second line why there is none; posts the report, with the pull request\'s address, on the Run thread: the tasks built, waiting on a question, failed (parked after their last try, with the last try\'s findings), waiting for another task and not started, the boards not compared, the pending human checks, the council\'s counts, with how many it settled by a majority of 2, the notes, the journeys and the timings; and gives the lock up' },
   ],
 }
 
@@ -95,15 +95,13 @@ const QUESTIONS_PER_ATTEMPT = 3
 // story used 89, through three failed test turns, when every step
 // had a courier of its own; with the steps that follow each other in one
 // call and no check a job, such a story makes about 40, and a clean one 7
-// couriers. A story is claimed, and a clarity check started, only while the
-// calls made and those set aside for it and for the clarity checks in flight
-// leave room under AGENT_CAP; the next run carries on. Work that reaches
-// HARD_CAP all the same stops there: its story is released with no attempt
-// used.
+// couriers. A story is taken, its clarity check first, only while the calls
+// made and those set aside for it leave room under AGENT_CAP; the next run
+// carries on. Work that reaches HARD_CAP all the same stops there: its story
+// is released with no attempt used.
 const AGENT_CAP = 900
 const HARD_CAP = 960
 const STORY_CALLS = 90
-const CHECK_CALLS = 20
 const COUNCILS = 2
 const COURIER_RETRIES = 3
 // A review that leaves a criterion without a verdict is asked again this
@@ -118,9 +116,9 @@ const EMPTY_STORIES = 3
 let agentCalls = 0
 // Set once the run stops taking new work for the cap.
 let capped = false
-// Whether the calls made, and those set aside for that many stories and
-// clarity checks in flight, fit under AGENT_CAP.
-const fits = (stories, checksInFlight) => agentCalls + STORY_CALLS * stories + CHECK_CALLS * checksInFlight <= AGENT_CAP
+// Whether the calls made, and those set aside for one more story, fit under
+// AGENT_CAP.
+const fits = () => agentCalls + STORY_CALLS <= AGENT_CAP
 // Notes for the run's report.
 const notes = []
 // args.implementers and args.reviewers set how many stories were built at
@@ -568,9 +566,10 @@ const steps = async (list, { key, past = false, phase } = {}) => {
 // ---- the design ------------------------------------------------------------
 // A task points at a board with a link to a design doc: context gives them as
 // boards. The track's boards are exported once per run, by design-export,
-// before the first implementer or verifier of a task that has boards. An
-// export that fails stops no task: the run notes it once, the prompts name
-// only omni design read, and the verifier compares from the tags.
+// before the first implementer, reviewer or verifier of a task that has
+// boards. An export that fails stops no task: the run notes it once, the
+// prompts name only omni design read, and the reviewer and the verifier
+// compare from the tags.
 let design = null
 const designFor = (ctx) => {
   if (!ctx.boards || !ctx.boards.length) return null
@@ -884,7 +883,22 @@ const reviewSchema = (n) => ({
     node: { type: 'string', description: 'Only with needs_decision: the ID of the node of the story\'s Covers lines the question belongs to; leave out when none fits' },
   },
 })
-const reviewPrompt = (ctx, work, file, u = unitOf(ctx.key)) => `You review ONE story of the track "${u.track}" before it is tested. ${READ_ONLY} You run no test, build or app either.
+// What a reviewer holds the code of a task with boards against: it runs
+// nothing, so it compares the code with each board, and a difference is a
+// defect of the review like any other.
+const reviewDesignSection = (ctx, design) => (ctx.boards && ctx.boards.length ? `
+## The design
+The story links ${plural(ctx.boards.length, 'board', 'boards')} of the track's design. Compare what the story's code will draw with each one, from the code alone:
+${boardLines(ctx, 'review')}
+${design && !design.failed ? boardImages(design) : 'The design could not be exported in this run, so there is no image of a board: compare each one from its tags.'} A value such as $color.brand in the tags is a token of the design system: \`${omniAs('review', ctx.key)} tokens export\` prints the values of the tokens.
+
+A board's tags list every layer of the part the story builds. For each one (a title, a tab, a heading, a row, a button, a line of text) take its text, its colour token and its type style (family, size, weight) from the tags, and with them the parts and their order, and hold them against the code: its strings, its translation values, its class names and its tokens.
+
+Every difference is a defect. Its text starts with "Differs from the board <board ID>: ", then says what differs, with the board's value and the code's value, and its files name the file the code's value is in. Small differences in size and position are no difference, and neither is what only a running page can show, such as the computed layout or a state the code does not decide: the test turn compares those.
+
+Go through each board whole. A difference you have found is no reason to stop: the story is sent back once for all of them, and each one you leave out costs it another whole attempt. You are done with a board when every layer of that part has been held against the code.
+` : '')
+const reviewPrompt = (ctx, work, file, design, u = unitOf(ctx.key)) => `You review ONE story of the track "${u.track}" before it is tested. ${READ_ONLY} You run no test, build or app either.
 
 ## The change
 The delivery folder ${work.dir}, on the branch ${u.branch}: the story's commits come after ${work.base}, its base, the last commit that landed. See the diff with \`git -C ${work.dir} diff ${work.base}..HEAD\` and read the changed files there. ${stay(u.branch)}
@@ -903,7 +917,7 @@ ${writeBackOf(ctx).length ? '- A criterion named below as the write-back comes a
 - verdict pass: every criterion that is not a test obligation is met, and you found no defect.
 - verdict fail: a criterion is not met, or you found a defect.
 - verdict needs_decision: only when the spec does not decide the behaviour and the story cannot avoid it; give question, options and recommendation.
-
+${reviewDesignSection(ctx, design)}
 ${criteriaSection(ctx)}
 
 ${resultFile(file)}
@@ -1531,12 +1545,13 @@ let tip = started.tip
 // ---- 2. unblock --------------------------------------------------------------
 // An answer to a story's question starts its next round of attempts.
 // One call carries the run's first steps: the unblock pass, and the stories
-// the clarity pass has to check.
+// whose clarity check is due.
 let unblocked = { unblocked: [] }
 let pendingClarity = []
 let retried = []
-// The stories the clarity pass has to check: in a setup run, in a call of
-// its own after repo-open. The setup task gets no clarity check.
+// The stories whose clarity check is due, each checked right before it is
+// built: in a setup run, in a call of its own after repo-open. The setup task
+// gets no clarity check.
 const takePending = (body) => {
   pendingClarity = body.keys.filter((key) => key !== setupKey)
 }
@@ -1552,45 +1567,23 @@ const unblock = async () => {
 
 // ---- 3. clarity --------------------------------------------------------------
 const IMPACT = ['scope', 'data_security', 'ux', 'technical']
+// The checks that ran in this run, each with what it left.
 const clarity = []
-// Stories whose clarity check returned nothing, or failed: not delivered in
-// this run, and checked again at the next start.
+// Stories the run does not build for their clarity check: one whose check
+// returned nothing or failed, which the next start checks again, and one it
+// left waiting on a question for the human.
 const unclear = new Set()
-// Clarity checks in flight, which the agent cap sets calls aside for, beside
-// those of the story in flight.
-let checking = 0
-// The clarity pass runs beside the delivery. The stories whose check has not
-// ended, which the deliver loop waits for when one is next in the board's
-// order; the checks themselves, which
-// it waits on when nothing else is left, and which the run waits for before
-// its report; and how many have ended.
-const unchecked = new Set()
-const clarityRuns = new Set()
-let checksEnded = 0
-const clarify = async (key) => {
-  if (!fits(0, checking + 1)) {
-    unclear.add(key)
-    capped = true
-    log(`${key}: not checked: the run has made ${agentCalls} agent calls, with ${checking} clarity checks in flight, and keeps the rest for them; the story is checked at the next start`)
-    return
-  }
-  checking++
-  try {
-    await check(key)
-  } finally {
-    checking--
-  }
-}
 // Every call of a check, its couriers and its councils included, is in the
 // phase Clarity, whatever phase the run is in by then.
 const CLARITY = 'Clarity'
+// One story's check. Gives whether the story can be built now: not when the
+// check returned nothing, or left a question for the human.
 const check = async (key) => {
   const ctx = await step('context', { key }, { phase: CLARITY })
   const r = await act('clarity', (file) => clarityPrompt(ctx, file), { label: `clarity:${key}`, phase: CLARITY, schema: CLARITY_SCHEMA })
   if (!r) {
-    unclear.add(key)
     log(`${key}: the clarity check returned nothing; the story is not delivered in this run, and is checked again at the next start`)
-    return
+    return false
   }
   // The test obligations go by index: the helper writes each decision from
   // the criterion's text on the board, and refuses an index the story has no
@@ -1643,31 +1636,30 @@ const check = async (key) => {
   const threads = answers.filter((a) => !a.settled && a.thread).map((a) => a.thread)
   const questions = answers.filter((a) => !a.settled && a.question).map((a) => a.question)
   clarity.push({ key, obligations: owed.length, minor: gaps.filter((x) => !x.blocking).length, deferred: Math.max(blocking.length - CLARITY_QUESTIONS, 0), settled: answers.filter((a) => a.settled).length, threads, ...(questions.length ? { questions } : {}) })
+  const waits = answers.filter((a) => !a.settled).length
+  if (waits) log(`${key}: the clarity check left ${plural(waits, 'question', 'questions')} for the human; the story is not delivered in this run`)
+  return !waits
 }
-// Starts every pending story's check, and waits for none: the delivery starts
-// beside them, with the first story in the board's order once its own check
-// has ended. With args.clarity false it starts none, and the report says so:
-// the stories go to delivery unchecked, and the next run checks those that
-// were due, since none is recorded.
-const clarityPass = () => {
-  if (skipClarity) {
-    notes.push(`Clarity was skipped in this run (args.clarity false): no task got a clarity check${pendingClarity.length ? `, also not the ${plural(pendingClarity.length, 'task', 'tasks')} whose check was due` : ''}.`)
-    log(`Clarity is skipped in this run (args.clarity false)${pendingClarity.length ? `: ${pendingClarity.join(', ')} go to delivery unchecked` : ''}`)
-    return
-  }
-  for (const key of pendingClarity) {
-    unchecked.add(key)
-    const run = clarify(key).catch((e) => {
-      unclear.add(key)
-      if (e && e.atCap) capped = true
-      log(`${key}: the clarity check ${e && e.atCap ? 'stopped at the agent cap' : 'failed'}: ${(e && e.message) || e}; the story is not delivered in this run`)
-    }).finally(() => {
-      unchecked.delete(key)
-      clarityRuns.delete(run)
-      checksEnded++
-    })
-    clarityRuns.add(run)
-  }
+// The clarity check of the story the run is about to build, run then and
+// waited for: no check runs ahead of the delivery. Only for a story whose
+// check is due: one whose check an earlier run recorded gets none, and none
+// runs with args.clarity false. Gives whether the run builds the story now.
+const clarify = async (key) => {
+  if (skipClarity || !pendingClarity.includes(key)) return true
+  const clear = await check(key).catch((e) => {
+    if (e && e.atCap) capped = true
+    log(`${key}: the clarity check ${e && e.atCap ? 'stopped at the agent cap' : 'failed'}: ${(e && e.message) || e}; the story is not delivered in this run`)
+    return false
+  })
+  if (!clear) unclear.add(key)
+  return clear
+}
+// With args.clarity false the report says that no check ran: the stories go
+// to delivery unchecked, and the next run checks those that were due, since
+// none is recorded.
+const clarityOff = () => {
+  notes.push(`Clarity was skipped in this run (args.clarity false): no task got a clarity check${pendingClarity.length ? `, also not the ${plural(pendingClarity.length, 'task', 'tasks')} whose check was due` : ''}.`)
+  log(`Clarity is skipped in this run (args.clarity false)${pendingClarity.length ? `: ${pendingClarity.join(', ')} go to delivery unchecked` : ''}`)
 }
 
 // ---- 4. deliver ----------------------------------------------------------------
@@ -1905,7 +1897,8 @@ const implement = async (key, rework, conflict) => {
 // true counts for no other criterion, and a defect that names only an
 // obligation is not the implementer's. A pass needs every other criterion
 // met and no other defect; anything else gives the findings, one per
-// criterion not met and one per defect.
+// criterion not met and one per defect. For a story that links boards, the
+// reviewer compares the code with each board, and a difference is a defect.
 const review = async (key, work, first) => {
   let asked = 0
   let malformed = 0
@@ -1915,7 +1908,10 @@ const review = async (key, work, first) => {
     const ctx = read || await step('context', { key })
     read = null
     const n = ctx.criteria
-    const v = await persist(key, 'the reviewer', () => act('review', (file) => reviewPrompt(ctx, work, file), { label: `review:${key}`, phase: 'Deliver', schema: reviewSchema(n) }))
+    // The design is exported before the first reviewer of a story that
+    // starts at its review.
+    const design = await designFor(ctx)
+    const v = await persist(key, 'the reviewer', () => act('review', (file) => reviewPrompt(ctx, work, file, design), { label: `review:${key}`, phase: 'Deliver', schema: reviewSchema(n) }))
     if (!v) return noResult(key, `the reviewer returned nothing, ${AGAIN_AFTER.length + 1} times`)
     if (v.verdict === 'needs_decision') {
       const answer = await question(ctx, v, 'the reviewer', work.dir, 'review-q', asked++)
@@ -2025,13 +2021,14 @@ const deliverStory = async (key, from) => {
 // stopped in its repository: those go before the pickable ones. A task an
 // earlier run left open in a delivery folder, which list gives as open, goes
 // before all, at the status the board has it: the run died in the middle of
-// it, and its work is still in the folder. While the clarity check of the
-// first pickable story is still running, the run takes no story from the
-// backlog: it waits for that check, and lists the board again once a clarity
-// check has ended; the run goes on until nothing new is listed and no check
-// is in flight. A story is taken only while the agent cap leaves room for it
-// beside the clarity checks in flight, up to storyLimit, and until a breaker
-// stops the run.
+// it, and its work is still in the folder. A story taken from the backlog
+// gets its clarity check first, when one is due (clarify), and is built only
+// when that leaves it clear: one the check leaves waiting on a question for
+// the human, or unclear, is not built in this run, and the run lists the
+// board for the next. The run goes on until nothing new is listed. A story
+// is taken only while the agent cap leaves room for it, up to storyLimit,
+// which counts the stories the run starts to build, and until a breaker stops
+// the run.
 const taken = new Set()
 // Whether the run may take one more story; says why not, once.
 const mayTake = () => {
@@ -2043,7 +2040,7 @@ const mayTake = () => {
     log(`The run has taken ${taken.size} of its storyLimit of ${storyLimit}: it takes no new story`)
     return false
   }
-  if (!fits(1, 0)) {
+  if (!fits()) {
     capped = true
     log(`The run has made ${agentCalls} agent calls: it takes no new story; the next run carries on`)
     return false
@@ -2054,45 +2051,34 @@ const deliverAll = async () => {
   while (mayTake()) {
     // The stories are taken in the board's order, which is the human's
     // priority, and decides which of two stories planned on the same files
-    // goes first: when the next story's clarity check has not ended, the run
-    // waits for it, and takes no later story ahead of it. A check that had
-    // not ended when the board was listed counts as running for that
-    // listing, which may be older than the question the check blocked its
-    // story with: a check that ends meanwhile has the board listed again.
-    const seen = checksEnded
-    const pending = new Set(unchecked)
-    // Whether the calls set aside for the clarity checks in flight leave
-    // room for the story yet: when not, there is room again once one of them
-    // has ended.
-    if (fits(1, checking)) {
-      const board = await step('list', {})
-      // The stories the run can take, those that wait where they are before
-      // the pickable ones.
-      const listed = [...board.waiting, ...board.pickable.map((key) => ({ key, status: 'backlog' }))].filter((x) => !taken.has(x.key) && !unclear.has(x.key) && !(x.status === 'reviewed' && stoppedFor(x.key)))
-      const open = board.open || []
-      const next = listed.find((x) => open.includes(x.key)) || listed[0]
-      const go = next && (next.status !== 'backlog' || !pending.has(next.key))
-      // What an earlier run left open in a delivery folder and this run does
-      // not take up, a task that is blocked or cancelled since, or whose
-      // clarity check failed, goes off the branch before another task
-      // starts: every other one once a task is taken, else those the run
-      // cannot take.
-      for (const key of open) if (go ? key !== next.key : !listed.some((x) => x.key === key)) await shelve(key)
-      if (halted) continue
-      if (go) {
-        taken.add(next.key)
-        const o = await deliverStory(next.key, next.status).catch((e) => (e && e.atCap ? stopped(next.key) : failed(next.key, e)))
-        if (o.outcome !== 'done') await shelve(next.key)
-        outcomes.push(o)
-        log(`${o.key}: ${o.outcome}${o.detail ? `: ${o.detail}` : ''}${o.thread ? ` (thread ${o.thread})` : ''}${o.question ? ` (question ${o.question})` : ''}`)
-        continue
-      }
+    // goes first.
+    const board = await step('list', {})
+    // The stories the run can take, those that wait where they are before
+    // the pickable ones.
+    const listed = [...board.waiting, ...board.pickable.map((key) => ({ key, status: 'backlog' }))].filter((x) => !taken.has(x.key) && !unclear.has(x.key) && !(x.status === 'reviewed' && stoppedFor(x.key)))
+    const open = board.open || []
+    const next = listed.find((x) => open.includes(x.key)) || listed[0]
+    // A story from the backlog is built once its clarity check leaves it
+    // clear. One the check does not is not built in this run, and does not
+    // count as taken: what an earlier run left of it in a delivery folder
+    // goes off the branch, and the board is listed for the next story.
+    if (next && next.status === 'backlog' && !(await clarify(next.key))) {
+      if (open.includes(next.key)) await shelve(next.key)
+      continue
     }
-    if (seen !== checksEnded) continue
-    // Nothing to take: the run goes on while a clarity check is in flight,
-    // and lists the board again once one has ended.
-    if (!clarityRuns.size) break
-    await Promise.race(clarityRuns)
+    // What an earlier run left open in a delivery folder and this run does
+    // not take up, a task that is blocked or cancelled since, goes off the
+    // branch before another task starts: every other one once a task is
+    // taken, else all of them.
+    for (const key of open) if (!next || key !== next.key) await shelve(key)
+    if (halted) continue
+    // Nothing to take.
+    if (!next) break
+    taken.add(next.key)
+    const o = await deliverStory(next.key, next.status).catch((e) => (e && e.atCap ? stopped(next.key) : failed(next.key, e)))
+    if (o.outcome !== 'done') await shelve(next.key)
+    outcomes.push(o)
+    log(`${o.key}: ${o.outcome}${o.detail ? `: ${o.detail}` : ''}${o.thread ? ` (thread ${o.thread})` : ''}${o.question ? ` (question ${o.question})` : ''}`)
   }
 }
 
@@ -2301,9 +2287,9 @@ const testStory = async (key, work) => {
 
 // ---- 6. the track's tests ------------------------------------------------------
 // With args.tests end, the default, or now, the regression tests are written
-// once for the whole track, by one author, after every task and clarity check
-// of the run has ended: with end only when tests-due finds no task of the
-// track open, with now whatever is open. No task is open in the delivery
+// once for the whole track, by one author, after every task of the run has
+// ended: with end only when tests-due finds no task of the track open, with
+// now whatever is open. No task is open in the delivery
 // folder then, which is on its branch at the landed commit, so the author
 // works there, commits on the branch, runs the tests' check itself and
 // returns how it ended; work-clean throws away what it left uncommitted,
@@ -2624,12 +2610,10 @@ try {
   enter('Unblock')
   await unblock()
   if (!setupKey || await setUpFirst()) {
-    enter('Clarity')
-    clarityPass()
+    if (skipClarity) clarityOff()
     enter('Deliver')
     await deliverAll()
   }
-  await Promise.all([...clarityRuns])
   // No branch: a setup run whose setup task did not land has nothing to test.
   // Once per repository of the run: the start's, then each other part's. In
   // a run with several, the notes name each by its folder, as the report
@@ -2654,9 +2638,6 @@ try {
   notes.push(`The run stopped on an error: ${(e && e.message) || e}`)
   throw e
 } finally {
-  // Nothing writes to the board once finish has given the lock up: the
-  // clarity checks still in flight end first, after a throw too.
-  await Promise.all([...clarityRuns])
   try {
     await finish(journeyLines)
   } catch (e) {

@@ -180,7 +180,8 @@ which git ignores.
   taken up again (see Parking).
 - **Setup.** In a setup run only: the task `Set up the project`, first and
   alone, straight in the folder (see A new project).
-- **Clarity.** One check for each backlog story whose text, criteria, linked
+- **Clarity.** One check for a story the run is about to take from the
+  backlog, right before it is built, when its text, criteria, linked
   nodes or decisions changed since its last check. What the run itself writes
   does not count as a change, or every restart would check again most of the
   stories it touched: the story's links to the feature's `Operations` and
@@ -206,13 +207,16 @@ which git ignores.
   takes its recommendation.
   The 3 blocking gaps of most impact go to the council, and the rest take
   their recommendation.
-  The checks run beside the delivery: the run starts them all and goes on to
-  Deliver at once. The stories are still taken in the board's order, which is
-  the human's priority and decides which of two stories planned on the same
-  files goes first: the run waits for the check of the next story in that
-  order, and takes no later story ahead of it. So the first story is
-  implemented while the checks of those after it still run. The run waits for
-  every check before its report.
+  No check runs ahead or beside the delivery: the run checks one story, waits
+  for the check, its councils and its questions, and then builds that story.
+  A story the check leaves waiting on a question for the human, or whose
+  check returned nothing or failed, is not built in that run: the run goes on
+  to the next story on the board, and that story does not count against
+  `storyLimit`, which counts the stories the run starts to build. A story
+  whose check an earlier run recorded is not checked again while those are
+  unchanged, and one that starts at its review or its test turn gets no
+  check. So a run's result lists only the stories whose check ran in that
+  run.
 - **The council** answers a question before the human is asked: clarity's
   blocking gaps, and the questions of the implementer and the reviewer.
   Three members each read one thing: the spec docs and decisions,
@@ -232,7 +236,7 @@ which git ignores.
   the end of this run, whatever is open; with `off`, none. `task`, the mode
   that wrote each story's tests once it had landed, is still accepted and
   runs as `end`, which the report's notes say.
-- **Report.** Once every clarity check and the track's tests have ended, a
+- **Report.** Once the track's tests have ended, a
   check of the user journeys across the stories landed, in the delivery
   worktree at the landed commit, then `finish`: the report, the push and the
   pull request (see The pull request). The journeys check runs the code's
@@ -291,7 +295,9 @@ its base, the landed commit it started from.
    delivery folder, the whole change of the story since the last landed
    commit, over all its tries, gives a verdict on every criterion and lists
    every defect, and the script decides the review from those. Test
-   obligations are not judged.
+   obligations are not judged. For a story that links design boards, it
+   compares the code with each board, and every difference is a defect (see
+   The design check).
 3. **Testing,** in the same folder.
    - `task-ready` gives the head to judge.
    - A verifier runs the code's checks there itself, lint, typecheck and
@@ -644,13 +650,24 @@ A task points at a design board with a link whose doc is a design doc
 (`omni doc list` gives `kind: "design"`) and whose node is the board's ID, as
 omni-stories saves it. `context` gives those links as `boards`, at most 20.
 
-- Before the first implementer or verifier of a task with boards, the helper's
-  `design-export` runs `omni export` once per run, into
+- Before the first implementer, reviewer or verifier of a task with boards,
+  the helper's `design-export` runs `omni export` once per run, into
   `.omni/runs/<run>/design`. Its `manifest.json` gives each board's tags file,
   with the board's PNG beside it. An export that fails stops no task: the
   report notes it, and the agents read each board's tags with
   `omni design read` instead.
 - The implementer is told to build to the boards.
+- The reviewer, which reads the diff and runs nothing, compares the code with
+  each board's tags: for every layer of the part the task builds, it holds
+  the board's text, colour token and type style, and the parts and their
+  order, against the code's strings, translation values, class names and
+  tokens. Every difference is a defect of the review, whose text starts
+  `Differs from the board <board ID>: ` and gives the board's value, the
+  code's value and the file, and sends the task back as any other defect
+  does, before any test turn. Size and position are not compared, nor what
+  only a running page can show, such as the computed layout or a state the
+  code does not decide: the test turn compares those. It goes through each
+  board whole, since each difference left out costs the task another try.
 - The verifier opens the built screen, compares it with each board's image and
   tags, and returns for each board whether it compared it, why not, and its
   differences. A difference is one of: a part missing, a part extra, another
@@ -661,7 +678,8 @@ omni-stories saves it. `context` gives those links as `boards`, at most 20.
   type style in the board's tags against the built element, and it lists
   every difference in the one turn, since each one left out costs the task
   another try.
-- Every difference is a finding, `Differs from the board ...`, and sends the
+- Every difference the verifier returns is a finding,
+  `Differs from the board ...`, and sends the
   task back, using the same try as the criteria not met.
 - A board the verifier did not compare, for one because it found no way to
   start the app, does not stop the landing: the report lists it under Not
@@ -859,12 +877,9 @@ from it as unknown, which the report says. It has, in order:
 - **The agent cap.** The runtime stops a workflow at 1000 agent calls,
   couriers included. A story that fails its test turn three times makes about
   40; one took 89 when every step had a call of its own, which is where the 90
-  set aside for a story comes from. A run takes a new story only while its
-  calls leave room under 900 for it, at 90, and for the
-  clarity checks in flight, at 20 each; a story that
-  only the checks leave no room for waits until
-  one of them has ended. It stops
-  a story that reaches 960 all the same, released with no attempt used. A
+  set aside for a story comes from. A run takes a new story, its clarity
+  check first, only while its calls leave room under 900 for it, at 90. It
+  stops a story that reaches 960 all the same, released with no attempt used. A
   long feature takes more than one run: the report says when a run stopped
   for the cap, and the next run carries on.
 - **Small machines.** The runtime runs at most min(16, CPUs - 2) agents at

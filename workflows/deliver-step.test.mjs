@@ -2652,11 +2652,11 @@ test("task-ready gives wrong_branch for a delivery folder on another branch, or 
   assert.deepEqual(where(dir), [loose, "HEAD", ""]);
 });
 
-test("task-ready puts a clean delivery folder with a detached HEAD at a commit of deliver/<slug>, as work-base leaves it, back on the branch, and judges the task there: the one case in which it writes", (t) => {
+test("task-ready puts a clean delivery folder with a detached HEAD at a commit of deliver/<slug> back on the branch, and judges the task there: the one case in which it writes", (t) => {
   const dirs = scratch(t, [story("US-1")]);
   const { run } = start(dirs);
   const { dir, base, head } = taskWork(dirs, run, "US-1");
-  step(dirs, run, "work-base");
+  git(dir, "checkout", "-q", "--detach", base);
   const detached = where(dir);
 
   const body = step(dirs, run, "task-ready", { key: "US-1" });
@@ -2747,48 +2747,13 @@ test("a task-ready repeated with its opId gets its first answer back, whatever t
   assert.deepEqual([first.outcome, again, fresh.outcome], ["ready", first, "dirty"]);
 });
 
-test("work-base detaches the delivery folder at the landed commit, the code without the task, and deliver/<slug> keeps the task's commit", (t) => {
+test("work-back puts a delivery folder left detached at the landed commit on deliver/<slug> again, at the task's commit, without what was left uncommitted there: a file in the checkout's way does not stop it", (t) => {
   const dirs = scratch(t, [story("US-1")]);
   const { run } = start(dirs);
   const { dir, base, head } = taskWork(dirs, run, "US-1");
-
-  const body = step(dirs, run, "work-base");
-
-  assert.deepEqual(pick(body), { ok: true, base });
-  assert.deepEqual([where(dir), existsSync(join(dir, "badge.rs")), sha(dirs, "refs/heads/deliver/board")], [[base, "HEAD", ""], false, head]);
-});
-
-test("work-base refuses, for good, a delivery folder with uncommitted changes, which stay, and the folder stays on deliver/<slug>", (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const { run } = start(dirs);
-  const { dir, head } = taskWork(dirs, run, "US-1");
-  writeFileSync(join(dir, "wip.rs"), "wip\n");
-
-  const body = step(dirs, run, "work-base");
-
-  assert.deepEqual([body.ok, body.retry, body.error], [false, false, `${dir} has uncommitted changes in 1 file (wip.rs), which a checkout of the landed commit would lose or carry along`]);
-  assert.deepEqual(where(dir), [head, "deliver/board", "?? wip.rs\n"]);
-});
-
-test("a work-base run again finds the delivery folder detached at the landed commit, leaves it there and answers the same", (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const { run } = start(dirs);
-  const { dir, base } = taskWork(dirs, run, "US-1");
-
-  const first = step(dirs, run, "work-base");
-  const again = step(dirs, run, "work-base");
-
-  assert.deepEqual([pick(first), pick(again)], [{ ok: true, base }, { ok: true, base }]);
-  assert.deepEqual(where(dir), [base, "HEAD", ""]);
-});
-
-test("work-back puts the delivery folder on deliver/<slug> again, at the task's commit, without what the check left on the landed commit: a file in the checkout's way does not stop it", (t) => {
-  const dirs = scratch(t, [story("US-1")]);
-  const { run } = start(dirs);
-  const { dir, head } = taskWork(dirs, run, "US-1");
-  step(dirs, run, "work-base");
-  writeFileSync(join(dir, "badge.rs"), "written by the check\n");
-  writeFileSync(join(dir, "README"), "edited by the check\n");
+  git(dir, "checkout", "-q", "--detach", base);
+  writeFileSync(join(dir, "badge.rs"), "written by a verifier\n");
+  writeFileSync(join(dir, "README"), "edited by a verifier\n");
 
   const body = step(dirs, run, "work-back");
 
@@ -2799,8 +2764,8 @@ test("work-back puts the delivery folder on deliver/<slug> again, at the task's 
 test("a work-back run again finds the delivery folder on deliver/<slug> and leaves it as it is, with what is uncommitted there", (t) => {
   const dirs = scratch(t, [story("US-1")]);
   const { run } = start(dirs);
-  const { dir, head } = taskWork(dirs, run, "US-1");
-  step(dirs, run, "work-base");
+  const { dir, base, head } = taskWork(dirs, run, "US-1");
+  git(dir, "checkout", "-q", "--detach", base);
   step(dirs, run, "work-back");
   writeFileSync(join(dir, "wip.rs"), "wip\n");
 
@@ -2810,12 +2775,12 @@ test("a work-back run again finds the delivery folder on deliver/<slug> and leav
   assert.deepEqual(where(dir), [head, "deliver/board", "?? wip.rs\n"]);
 });
 
-test("task-ready, files, work-base, work-back, work-clean, task-land and tests-land refuse, for good, a run whose delivery folder is missing: task-open makes it", (t) => {
+test("task-ready, files, work-back, work-clean, task-land and tests-land refuse, for good, a run whose delivery folder is missing: task-open makes it", (t) => {
   const dirs = scratch(t, [story("US-1")]);
   const { run, tip } = start(dirs);
   git(dirs.repo, "worktree", "remove", work(dirs));
 
-  const bodies = [["task-ready", { key: "US-1" }], ["files", { key: "US-1" }], ["work-base", {}], ["work-back", {}], ["work-clean", { to: tip }], ["task-land", { key: "US-1", head: tip }], ["tests-land", {}]].map(([name, fields]) => step(dirs, run, name, fields));
+  const bodies = [["task-ready", { key: "US-1" }], ["files", { key: "US-1" }], ["work-back", {}], ["work-clean", { to: tip }], ["task-land", { key: "US-1", head: tip }], ["tests-land", {}]].map(([name, fields]) => step(dirs, run, name, fields));
 
   for (const body of bodies) assert.deepEqual([body.ok, body.retry, body.error], [false, false, `no delivery worktree ${work(dirs)}: task-open makes it`]);
   assert.deepEqual([existsSync(work(dirs)), sha(dirs, landedRef), dirs.writes()], [false, tip, []]);
@@ -3077,11 +3042,11 @@ test("task-shelve refuses, for good, a task whose delivery folder is gone, and i
   assert.deepEqual(taskOf(dirs), { key: "US-1", base });
 });
 
-test("task-shelve of a task whose folder work-base left detached at the landed commit keeps the commits of deliver/<slug>, and puts the folder back on the branch", (t) => {
+test("task-shelve of a task whose folder was left detached at the landed commit keeps the commits of deliver/<slug>, and puts the folder back on the branch", (t) => {
   const dirs = scratch(t, [story("US-1")]);
   const { run } = start(dirs);
   const { dir, base, head } = taskWork(dirs, run, "US-1");
-  step(dirs, run, "work-base");
+  git(dir, "checkout", "-q", "--detach", base);
 
   const body = step(dirs, run, "task-shelve", { key: "US-1" });
 
@@ -3355,6 +3320,7 @@ test("the report lists each task once: waiting on an open question with its node
     { stage: "review", text: "[attempt 2] Still blue", files: [], resolved: false },
     { stage: "testing", text: `[attempt 3] ${"x".repeat(400)}`, files: [], resolved: false },
     { stage: "testing", text: "[attempt 3] The badge\n\nis blue", files: [], resolved: false },
+    { stage: "testing", text: "[attempt 3] The check `pnpm test` failed: FAIL a.test.ts\nDATABASE_URL=postgres://u:hunter2@db/app", files: [], resolved: false },
   ];
   const dirs = scratch(t, [
     story("US-1", { blocked: true, decisions: [asked("Which red?", "q-1"), asked("How big?", "q-2"), asked("Done?", "q-3")] }),
@@ -3393,6 +3359,7 @@ test("the report lists each task once: waiting on an open question with its node
     "- US-4 Story US-4: parked after 3 tries",
     `  - ${"x".repeat(299)}…`,
     "  - The badge is blue",
+    "  - The check `pnpm test` failed",
     "- US-5 Story US-5: failed: the courier returned nothing",
   ].join("\n"));
   assert.equal(sectionOf(text, "Waiting for another task"), "- US-6 Story US-6: waits for US-7, US-4\n- US-7 Story US-7: waits for US-4");
@@ -3903,7 +3870,6 @@ test("no output the script reads passes 2,000 characters, however long a story's
   // A verifier that left more than 20 files behind, as a report folder does.
   for (let i = 0; i < 30; i++) writeFileSync(join(dir, `a-rather-long-name-of-a-report-file-that-a-check-left-${i}.txt`), "left\n");
   go("work-clean", { to: head });
-  go("work-base");
   go("work-back");
   go("task-land", { key: "US-1", head });
   go("tests-due");
@@ -3930,7 +3896,7 @@ test("no output the script reads passes 2,000 characters, however long a story's
   t.diagnostic(`the largest outputs: ${JSON.stringify([...sizes].sort((a, b) => b[1] - a[1]).slice(0, 3))}`);
   const over = sizes.filter(([, n]) => n > 2000);
   assert.deepEqual(over, [], `the largest: ${JSON.stringify([...sizes].sort((a, b) => b[1] - a[1]).slice(0, 5))}`);
-  assert.ok(sizes.length >= 39, sizes.length);
+  assert.ok(sizes.length >= 38, sizes.length);
 });
 
 // ---- a run across parts -----------------------------------------------------------------

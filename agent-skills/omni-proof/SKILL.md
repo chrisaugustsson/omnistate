@@ -14,9 +14,9 @@ You write it alone, with one exception: a sign-in only a person can make ([Sign-
 ## Start
 
 1. Read the track from `OMNI_TRACK`; without it, ask the human which track. Follow the Start steps of the `omni` skill, with a run name such as `proof-1` and the role `proof`. When `omni whoami` answers `not_found`, the folder's link points at a project that is gone: stop and tell the human to run `omni link`.
-2. Find `Operations`: `omni doc list --track "<name>" --pillar architecture`. Without it, stop: tell the human the rig builds on the how, which `omni-how` writes.
+2. Find `Operations`: `omni doc list --track "<name>" --pillar architecture`. A track whose tasks were cut without a how has none: go on, and take its parts as step 3 says.
 3. Read what exists:
-   - **Parts**: the `Parts` table of `Operations` gives every owning part with its folder and reach. A how written before that table existed has none: take the parts from the tracks named `<this track's name> · <part>` (`omni track list`) and from the opening lines of `Operations`, and say so in the doc.
+   - **Parts**: the `Parts` table of `Operations` gives every owning part with its folder and reach. Without that table, in a how written before it existed or in a track with no how, take the parts from the folder's link (`omni link --json`), from the tracks named `<this track's name> · <part>` (`omni track list`) and from the opening lines of `Operations` where there is one, and say so in the doc.
    - **Guides**: per part its `Setup guide` (`omni doc list --part "<part>" --pillar spec`), and the project's (`--global`). A project set up by its first task has `Setup` in `architecture` instead.
    - **Scripts**: in each part's folder (`omni part where <part>`), the repository's own commands: its package scripts, its make or task-runner targets, and the dev scripts its guide names.
    - **Behaviour tree**: `omni behaviour list --json` gives every node. Then read each **branch once**: `omni behaviour read <node>` for every node that has leaves below it prints the nodes above it, its decisions and the rules that reach it. For a leaf, take only its own text: `omni behaviour read <leaf> --json | jq '{node, questions}'`, since the rest repeats its branch.

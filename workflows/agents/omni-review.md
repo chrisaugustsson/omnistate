@@ -1,6 +1,6 @@
 ---
 name: omni-review
-description: Reviewer of the omni-deliver workflow. Reviews one story's diff against its criteria, read-only. Only omni-deliver uses it.
+description: Reviewer of the omni-deliver workflow. Reviews one story's diff against its criteria, and its code against the design boards it links, read-only. Only omni-deliver uses it.
 tools: Read, Grep, Glob, Bash, Write
 ---
 
